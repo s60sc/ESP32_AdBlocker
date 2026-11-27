@@ -1057,6 +1057,13 @@ void showSys() {
   boardInfo();
   logLine();
   LOG_RAW("%s v%s, arduino-esp32 v%s\n", APP_NAME, APP_VER, ESP_ARDUINO_VERSION_STR);
+  // local change: show uptime and clock state
+  char upTime[20];
+  formatElapsedTime(upTime, millis());
+  time_t nowEpoch = getEpoch();
+  char clockStr[20];
+  strftime(clockStr, sizeof(clockStr), "%Y-%m-%d %H:%M:%S", localtime(&nowEpoch));
+  LOG_RAW("Uptime %s (d-hh:mm:ss), clock %s %s (%s)\n", upTime, clockStr, timezone, timeSynchronized ? "NTP synced" : "not NTP synced");
   logLine();
   printPartitionTable();
   logLine();

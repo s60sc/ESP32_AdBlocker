@@ -2,6 +2,20 @@
 
 ESP32_AdBlocker acts as a DNS Sinkhole (like [Pi-Hole](https://pi-hole.net/)) by returning 0.0.0.0 for any domain names in its blocklist, else uses an external DNS server to resolve IP addresses. This prevents content being retrieved from or sent to blocked domains. A web server is provided to control the service and monitor its operation.
 
+> **About this fork**
+>
+> This is a fork of [mrcodetastic/ESP32_AdBlocker](https://github.com/mrcodetastic/ESP32_AdBlocker),
+> which itself builds on [s60sc/ESP32_AdBlocker](https://github.com/s60sc/ESP32_AdBlocker) v3.8
+> by [@s60sc](https://github.com/s60sc), with contributions from [@dateno1](https://github.com/dateno1),
+> [@mrcodetastic](https://github.com/mrcodetastic) and others (see below). All credit for the application goes
+> to the original authors. It is distributed under the same [AGPL-3.0 license](LICENSE).
+>
+> The mrcodetastic fork already includes this fork's earlier fixes (upstream PR #31). Changes on top of it:
+> * **`partitions.csv` in the sketch root** (a copy of `extras/partitions_16MB.csv`) for an ESP32-S3 N16R8 board:
+>   LittleFS is 9.5 MB instead of 1.5 MB. **Delete this file if your board has less than 16 MB of flash.**
+> * **Uptime in the System log output**, along with the clock, timezone and whether NTP has synced
+>   (`showSys()` in `utilsLog.cpp`, marked `local change`).
+
 Version 3.8 includes
 * enhancements to DNS query handling and [LED status](#led-status) by user [@dateno1](https://github.com/dateno1)
 * timezone fix
