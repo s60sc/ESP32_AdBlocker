@@ -4,7 +4,7 @@
  *
  * Two raw lwIP UDP pcbs: dnsPcb (clients -> :53) and upPcb (one ephemeral port for all upstream
  * traffic). Their receive callbacks run in the lwIP thread and only copy each datagram into a
- * 64-slot PSRAM queue; dnsTask processes the queue and sends with udp_sendto() under the core
+ * 128-slot PSRAM queue; dnsTask processes the queue and sends with udp_sendto() under the core
  * lock. This bypasses the lwIP socket receive mailbox, which holds only 6 datagrams and silently
  * dropped every query beyond the 6th in a burst (Wi-Fi aggregation delivers bursts).
  * - Blocked names get a synthesized answer (A 0.0.0.0, AAAA ::, other types NODATA).
@@ -36,8 +36,8 @@
 #define MAX_PKT            1500   // receive buffer, one ethernet frame
 #define EDNS_MAX           1232   // max EDNS UDP payload advertised upstream (no IP reassembly)
 #define PLAIN_MAX          512    // reply limit for clients without EDNS
-#define MAX_PENDING        64     // concurrent upstream queries
-#define RXQ_LEN            64     // received datagrams waiting for dnsTask
+#define MAX_PENDING        128    // concurrent upstream queries (match RXQ_LEN, else bursts get SERVFAIL)
+#define RXQ_LEN            128    // received datagrams waiting for dnsTask (64 dropped bursts > 64 on Ethernet)
 #define QUERY_MAX          540    // stored forwarded query (client query + added OPT)
 #define UP_TIMEOUT_MS      800    // per upstream attempt
 #define UP_TRIES           2      // attempts per query (primary, then other server)

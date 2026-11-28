@@ -67,7 +67,24 @@ char ntpServer[MAX_HOST_LEN] = "pool.ntp.org";
 int netMode = 0; // 0=WiFi only, 1=Ethernet only, 2=Ethernet+AP
 // local change: only route AP clients into the LAN (NAPT) when the AP is password protected
 static inline bool apNaptAllowed() { return strlen(AP_Pass) >= 8; }
-static bool ethWaitLink = false; // local change: Ethernet chip up but no link/IP at boot, fell back to WiFi; restart when cable gives an IP
+static bool ethWaitLink = false;
+
+// local change: the device's own lookups (blocklist download, NTP, OTA checks) use ST_ns1/ST_ns2,
+// never the DHCP-provided DNS. When the router hands out this AdBlocker as DNS server, the device
+// would otherwise ask itself at boot before its DNS server is running, and the blocklist fails to load.
+static void useConfiguredDns(esp_netif_t* nif) {
+  if (!nif) return;
+  const char* servers[] = {ST_ns1, ST_ns2};
+  const esp_netif_dns_type_t types[] = {ESP_NETIF_DNS_MAIN, ESP_NETIF_DNS_BACKUP};
+  for (int i = 0; i < 2; i++) {
+    IPAddress ip;
+    if (!servers[i][0] || !ip.fromString(servers[i])) continue;
+    esp_netif_dns_info_t dns = {};
+    dns.ip.type = ESP_IPADDR_TYPE_V4;
+    dns.ip.u_addr.ip4.addr = (uint32_t)ip;
+    esp_netif_set_dns_info(nif, types[i], &dns);
+  }
+} // local change: Ethernet chip up but no link/IP at boot, fell back to WiFi; restart when cable gives an IP
 
 #if CONFIG_IDF_TARGET_ESP32P4
 // Waveshare ESP32-P4-NANO onboard IP101GRI RMII PHY
@@ -170,6 +187,7 @@ static void onNetEvent(arduino_event_id_t event, arduino_event_info_t info) {
       break;
     }
     case ARDUINO_EVENT_WIFI_STA_GOT_IP: 
+      useConfiguredDns(WiFi.STA.netif());
       LOG_INF("Wifi Station IP, use '%s://%s' to connect", useHttps ? "https" : "http", formatIPstr()); 
       if (pingHandle == NULL) startPing(); // Start ping monitor when IP is guaranteed
       break;
@@ -194,6 +212,7 @@ static void onNetEvent(arduino_event_id_t event, arduino_event_info_t info) {
         doRestart("Ethernet link now available");
         break;
       }
+      useConfiguredDns(ETH.netif());
       LOG_INF("Ethernet IP, use '%s://%s' to connect", useHttps ? "https" : "http", formatIPstr()); 
       if (netMode == 2 && apNaptAllowed()) WiFi.AP.enableNAPT(true);
       if (pingHandle == NULL) startPing(); // Start ping monitor when IP is guaranteed
@@ -628,7 +647,7 @@ bool startNetwork(bool firstcall) {
     networkReady = waitForNetworkConnection(networkTimeoutMs);
     if (!networkReady) {
       LOG_WRN("Network connection timeout");
-    }
+    } else useConfiguredDns(netMode > 0 ? ETH.netif() : WiFi.STA.netif()); // before appSetup() downloads
   }
 
   // Web server start is a critical step for overall success
