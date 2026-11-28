@@ -1049,6 +1049,7 @@ bool appSetup() {
     delay(30000); // wait for file URL to be entered
   }
   ptrs = (uint32_t*)ps_calloc((maxDomains + 2), sizeof(uint32_t)); // for sorted pointers
+  dnsCacheInit(); // local change: DNS cache + pending table in PSRAM before blocklist takes the rest
   storageSize = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) - minMemory;
   if (!ptrs || storageSize < ONEMEG * 3) {
     snprintf(startupFailure, SF_LEN, STARTUP_FAIL "Insufficient PSRAM - reduce maxDomains");

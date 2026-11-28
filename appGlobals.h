@@ -127,6 +127,8 @@ enum class DevStatus : uint8_t { NA, STARTING, FAILURE, DOWNLOAD, READY, OFFLINE
 
 bool appSetup();
 void prepDNS();
+void dnsCacheInit(); // local change: allocate DNS cache before blocklist storage
+void dnsStats();     // local change: DNS counters to log (System button)
 void setLamp(DevStatus s);
 void setLamp(DevStatus s, Brightness b);
 
@@ -146,7 +148,7 @@ enum DnsResult : uint8_t {
 
 bool isDomainBlocked(const char* domainName); // Normalizes name (incl. www.) and checks blocklist (thread-safe)
 DnsResult checkBlocklist(const char* domainName, IPAddress& retIP); // Returns BLOCKED (retIP=0.0.0.0) or RESOLVED (not in list)
-DnsResult resolveDomainStatus(const char* domainName, IPAddress& retIP); // Upstream UDP resolve with cache/failover: RESOLVED, NXDOMAIN, NODATA, or SERVFAIL
+DnsResult resolveDomainStatus(const char* domainName, IPAddress& retIP); // Synchronous upstream UDP resolve (web UI): RESOLVED, NXDOMAIN, NODATA, or SERVFAIL
 IPAddress resolveDomain(const char* domainName); // Legacy wrapper: returns IP or 0.0.0.0 on any failure
 
 /******************** Global app declarations *******************/
