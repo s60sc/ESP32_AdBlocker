@@ -287,7 +287,7 @@ DnsResult checkBlocklist(const char* domainName, IPAddress& retIP) {
   return resolveDomainStatus(normName, retIP);
 }
 
-#define ACTION_RESULT(fmt, ...) do { snprintf(lastActionResult, sizeof(lastActionResult), fmt, ##__VA_ARGS__); LOG_ALT(fmt, ##__VA_ARGS__); } while (0)
+#define ACTION_RESULT(fmt, ...) do { snprintf(lastActionResult, sizeof(lastActionResult), fmt, ##__VA_ARGS__); LOG_INF(fmt, ##__VA_ARGS__); } while (0) // local change: INF not ALT, reply already shows the alert
 
 static void checkDomain(const char* inName, bool doUpdate, bool doDelete) {
   // check if user supplied domain name is present or update user supplied name

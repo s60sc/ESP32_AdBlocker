@@ -948,7 +948,7 @@
       const doRefreshTimer = true;
       const doCustomSync = false;
       const doHeartbeat = false;
-      const doInitSSE = false; // Disabled: avoids extra persistent socket and SSE LRU eviction errors
+      const doInitSSE = true; // local change: live log + background alerts; client reconnects if the socket is evicted
 
       const scriptElement = document.createElement('script');
       scriptElement.src = (window.location.protocol === "file:") ? '../../CommonMaster/common.js' : '/web?common.js';

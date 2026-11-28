@@ -52,7 +52,7 @@
         }
 
         /*********** websocket and SSE functions ***********/
-        // NOTE: WebSocket (/ws) and SSE (/sse) are not used by ESP32_AdBlocker (disabled via doInitWebSocket/doInitSSE = false).
+        // NOTE: ESP32_AdBlocker uses SSE (/sse) for live log + alerts; WebSocket (/ws) is not used (doInitWebSocket = false).
         
         function applyMessageData(msgData) {
           if (msgData instanceof ArrayBuffer) processBuffer(msgData); // app specific

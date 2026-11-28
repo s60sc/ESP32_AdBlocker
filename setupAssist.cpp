@@ -549,7 +549,7 @@ const char* failPageS_html = R"~(
         .catch(error => alert('Error fetching log:', error));
       }
       function resetBlocklist() {
-        document.getElementById('appLog').innerText = 'Resetting blocklist URL to default and rebooting ESP32...';
+        document.getElementById('appLog').innerText = 'Resetting blocklist URL to default (ESP32 restarts if the URL changed)...';
         fetch('/control?zLoad=https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts').catch(() => {});
         setTimeout(() => { window.location.href = '/'; }, 8000);
       }
@@ -563,6 +563,7 @@ const char* failPageE_html = R"~(
     </h2>
     <h3><a href="#" onclick="getLog(); return false;"><button class=styled-button>Check log</button></a></h3>
     <h3><a href="#" onclick="resetBlocklist(); return false;"><button class=styled-button>Reset Blocklist URL to Default</button></a></h3>
+    <h3><a href=/control?reset=1><button class=styled-button>Reboot ESP after fix</button></a></h3>
     <h3><a href=/web?OTA.htm><button class=styled-button>OTA Update</button></a></h3>
     <div id="appLog"></div>
   </body>

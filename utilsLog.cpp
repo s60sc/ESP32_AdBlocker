@@ -581,6 +581,7 @@ static void logTask(void *pvParameters) {
       msgFull[MAX_OUT_FULL - 1] = 0; 
       // output message to various recipients
       if (msgLen > 1) { // skips progress markers
+        sendSSE("log", msgFull); // local change: restored, live log + background alerts to browser
         if (msgFull[msgLen - 2] == '~') msgFull[msgLen - 2] = ' '; // remove '~' if present
       }
       if (monitorOpen && msgLen) {

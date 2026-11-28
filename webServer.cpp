@@ -393,7 +393,7 @@ bool parseJson(int rxSize) {
   return retAction;
 }
 
-// NOTE: SSE is not used by ESP32_AdBlocker (all UI controls, stats, and logs use plain HTTP).
+// local change: SSE re-enabled for live log lines and background alerts (download done/failed); controls use plain HTTP.
 static esp_err_t sseHandler(httpd_req_t *req) {
   if (!checkAuth(req)) return ESP_OK;
   if (sseMutex == NULL) sseMutex = xSemaphoreCreateMutex();
@@ -797,8 +797,8 @@ bool startWebServer() {
   httpd_uri_t statusUri = {.uri = "/status", .method = HTTP_GET, .handler = statusHandler, .user_ctx = NULL};
   httpd_uri_t uploadUri = {.uri = "/upload", .method = HTTP_POST, .handler = uploadHandler, .user_ctx = NULL};
   httpd_uri_t wifiUri = {.uri = "/wifi", .method = HTTP_GET, .handler = setupHandler, .user_ctx = NULL};
-  // Unused by ESP32_AdBlocker (all UI controls, stats, and logs use plain HTTP)
-  // httpd_uri_t sseUri = {.uri = "/sse", .method = HTTP_GET, .handler = sseHandler, .user_ctx = NULL};
+  // /ws unused by ESP32_AdBlocker; /sse carries live log + alerts
+  httpd_uri_t sseUri = {.uri = "/sse", .method = HTTP_GET, .handler = sseHandler, .user_ctx = NULL};
   // httpd_uri_t wsUri = {.uri = "/ws", .method = HTTP_GET, .handler = wsHandler, .user_ctx = NULL, .is_websocket = true};
   httpd_uri_t sustainUri = {.uri = "/sustain", .method = HTTP_GET, .handler = appSpecificSustainHandler, .user_ctx = NULL};
   httpd_uri_t checkUri = {.uri = "/sustain", .method = HTTP_HEAD, .handler = appSpecificSustainHandler, .user_ctx = NULL};
@@ -810,7 +810,7 @@ bool startWebServer() {
     httpd_register_uri_handler(httpServer, &updateUri);
     httpd_register_uri_handler(httpServer, &statusUri);
     httpd_register_uri_handler(httpServer, &uploadUri);
-    // httpd_register_uri_handler(httpServer, &sseUri);
+    httpd_register_uri_handler(httpServer, &sseUri); // local change: re-enabled
     httpd_register_uri_handler(httpServer, &wifiUri);
     // httpd_register_uri_handler(httpServer, &wsUri);
     httpd_register_uri_handler(httpServer, &sustainUri);
