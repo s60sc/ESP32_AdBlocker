@@ -48,7 +48,6 @@ esp_err_t sendChunks(File df, httpd_req_t *req, bool endChunking) {
 
 esp_err_t fileHandler(httpd_req_t* req, bool download) {
   // send file contents to browser
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   if (!strcmp(inFileName, LOG_FILE_PATH)) flush_log(false);
   File df = STORAGE.open(inFileName);
   if (!df) {
@@ -119,7 +118,67 @@ void updateAuthCache() {
   }
 }
 
+// local change: reject cross-site requests (CSRF, drive-by OTA upload) and DNS-rebinding Host names.
+// Requests without browser headers (curl, scripts) are unaffected.
+static bool getHdr(httpd_req_t* req, const char* field, char* buf, size_t bufLen, bool* tooLong = NULL) {
+  size_t len = httpd_req_get_hdr_value_len(req, field);
+  if (tooLong) *tooLong = (len >= bufLen);
+  if (!len || len >= bufLen) return false;
+  return httpd_req_get_hdr_value_str(req, field, buf, bufLen) == ESP_OK;
+}
+
+static bool isLocalHostName(const char* host) {
+  // allow IP literals, single-label names and private-use suffixes, reject public domains
+  if (!host[0] || host[0] == '[') return true;
+  bool numeric = true, hasDot = false;
+  for (const char* p = host; *p; p++) {
+    if (*p == '.') hasDot = true;
+    else if (!isdigit((unsigned char)*p)) numeric = false;
+  }
+  if (numeric || !hasDot) return true;
+  static const char* suffixes[] = {".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".fritz.box"};
+  size_t n = strlen(host);
+  for (const char* s : suffixes) {
+    size_t sl = strlen(s);
+    if (n > sl && !strcasecmp(host + n - sl, s)) return true;
+  }
+  return false;
+}
+
+static bool rejectRequest(httpd_req_t* req, const char* why) {
+  LOG_WRN("Blocked %s request %s: %s", HTTP_METHOD_STRING(req->method), req->uri, why);
+  httpd_resp_set_status(req, "403 Forbidden");
+  httpd_resp_sendstr(req, "Request blocked");
+  return false;
+}
+
+static bool requestAllowed(httpd_req_t* req) {
+  char hostPort[80] = "", host[80], buf[96];
+  bool tooLong = false;
+  getHdr(req, "Host", hostPort, sizeof(hostPort), &tooLong);
+  if (tooLong) return rejectRequest(req, "Host header too long");
+  strcpy(host, hostPort);
+  if (host[0] != '[') { char* c = strchr(host, ':'); if (c) *c = 0; }
+  if (!isLocalHostName(host)) return rejectRequest(req, "non-local Host (DNS rebinding?)");
+
+  if (getHdr(req, "Sec-Fetch-Site", buf, sizeof(buf))) {
+    if (!strcmp(buf, "cross-site")) {
+      // only allow plain page navigation from another site (e.g. a link), never actions
+      char mode[16] = "";
+      getHdr(req, "Sec-Fetch-Mode", mode, sizeof(mode));
+      bool pageNav = req->method == HTTP_GET && !strcmp(mode, "navigate") && (!strcmp(req->uri, "/") || !strncmp(req->uri, "/web?", 5));
+      if (!pageNav) return rejectRequest(req, "cross-site");
+    }
+  } else if (getHdr(req, "Origin", buf, sizeof(buf), &tooLong) || tooLong) {
+    // older browsers without Fetch Metadata: Origin must match Host
+    const char* o = tooLong ? NULL : strstr(buf, "://");
+    if (!o || strcasecmp(o + 3, hostPort)) return rejectRequest(req, "foreign Origin");
+  }
+  return true;
+}
+
 bool checkAuth(httpd_req_t* req) {
+  if (!requestAllowed(req)) return false;
   // check if authentication is required
   if (Auth_Name[0] && Auth_Pass[0]) {
     // Lazy initialization of the cached credentials if not already valid
@@ -321,7 +380,6 @@ static esp_err_t webHandler(httpd_req_t* req) {
 static esp_err_t controlHandler(httpd_req_t *req) {
   // process control query from browser 
   // obtain details from query string
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   if (!checkAuth(req)) return ESP_OK;
   if (extractQueryKeyVal(req, variable, value, sizeof(value)) != ESP_OK) return ESP_FAIL;
   if (!strcmp(variable, "displayLog")) {
@@ -401,7 +459,6 @@ static esp_err_t sseHandler(httpd_req_t *req) {
   const char sseHeader[] = "HTTP/1.1 200 OK\r\n"
                           "Cache-Control: no-store\r\n"
                           "Connection: keep-alive\r\n"
-                          "Access-Control-Allow-Origin: *\r\n"
                           "Content-Type: text/event-stream\r\n\r\n"
                           "retry: 5000\r\n\r\n";
   if (sseMutex && xSemaphoreTake(sseMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
@@ -525,7 +582,6 @@ esp_err_t uploadHandler(httpd_req_t *req) {
     if (Update.hasError()) LOG_WRN("OTA failed with error: %s", Update.errorString());
     else LOG_INF("OTA update complete for %s", cmd == U_FLASH ? "Sketch" : "SPIFFS");
     httpd_resp_set_hdr(req, "Connection", "close");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_sendstr(req, Update.hasError() ? "OTA update failed, restarting ..." : "OTA update complete, restarting ...");   
     doRestart("Restart after OTA");
 
@@ -573,20 +629,13 @@ static esp_err_t setupHandler(httpd_req_t *req) {
   if (w > 0) p += sprintf(p-1, "]}");
   // Set the response type to JSON and send JSON
   httpd_resp_set_type(req, "application/json");
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Headers", "Content-Type");
   httpd_resp_sendstr(req, jsonBuff);
   return ESP_OK;
 }
 
 
 static esp_err_t sendCrossOriginHeader(httpd_req_t *req) {
-  // prevent CORS from blocking request
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-  httpd_resp_set_hdr(req, "Access-Control-Max-Age", "600");
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Methods", "POST,GET,HEAD,OPTIONS");
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Headers", "*");
+  // local change: answer preflight without CORS grants, so cross-origin requests stay blocked
   httpd_resp_set_status(req, "204");
   httpd_resp_sendstr(req, NULL); 
   return ESP_OK;

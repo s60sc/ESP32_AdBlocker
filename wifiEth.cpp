@@ -65,6 +65,8 @@ char timezone[FILE_NAME_LEN] = "GMT0";
 char ntpServer[MAX_HOST_LEN] = "pool.ntp.org";
 
 int netMode = 0; // 0=WiFi only, 1=Ethernet only, 2=Ethernet+AP
+// local change: only route AP clients into the LAN (NAPT) when the AP is password protected
+static inline bool apNaptAllowed() { return strlen(AP_Pass) >= 8; }
 static bool ethWaitLink = false; // local change: Ethernet chip up but no link/IP at boot, fell back to WiFi; restart when cable gives an IP
 
 #if CONFIG_IDF_TARGET_ESP32P4
@@ -193,7 +195,7 @@ static void onNetEvent(arduino_event_id_t event, arduino_event_info_t info) {
         break;
       }
       LOG_INF("Ethernet IP, use '%s://%s' to connect", useHttps ? "https" : "http", formatIPstr()); 
-      if (netMode == 2) WiFi.AP.enableNAPT(true);
+      if (netMode == 2 && apNaptAllowed()) WiFi.AP.enableNAPT(true);
       if (pingHandle == NULL) startPing(); // Start ping monitor when IP is guaranteed
       break;
     }
@@ -239,7 +241,8 @@ static void setWifiAP() {
       // set static ip
       WiFi.AP.config(_ip, _gw, _sn);
     } 
-    WiFi.AP.enableNAPT(true);
+    if (apNaptAllowed()) WiFi.AP.enableNAPT(true);
+    else LOG_WRN("AP has no password: open for setup only, no routing to LAN. Set 'AP Mode Wifi Password'");
     WiFi.AP.create(AP_SSID, AP_Pass, WiFi.channel());
     // allow AP time to start
     uint32_t t0 = millis();
@@ -505,12 +508,9 @@ static bool startWifi(bool firstcall = true) { // firstcall: true on initial inv
     }
   } 
 
-  // Fallback to AP mode if STA connection failed or AP is explicitly allowed.
-  if (allowAP ||
-    wlStat == WL_NO_SSID_AVAIL ||
-    wlStat == WL_CONNECT_FAILED ||
-    wlStat == WL_DISCONNECTED ||
-    wlStat == WL_IDLE_STATUS) {
+  // local change: start AP only when needed - Eth+AP mode, no router configured (setup),
+  // or allowAP set and the station failed to connect. Previously allowAP started it always.
+  if (netMode == 2 || !ST_SSID[0] || (allowAP && wlStat != WL_CONNECTED)) {
     setWifiAP(); // Configure and start Access Point for provisioning or fallback access.
     // Fix Silent Initialization Failure: Verify AP actually started and has an IP.
     // This prevents waiting indefinitely for an IP that will never arrive if WiFi.softAP() fails.
