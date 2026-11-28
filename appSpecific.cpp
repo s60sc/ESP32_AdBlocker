@@ -1224,7 +1224,7 @@ fileURLc~https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts~2~D~Cu
 fileURLn~~2~X~Enter new URL for blocklist file or domain
 loadProg~0~2~D~Blocklist download progress
 )~"
-#if CONFIG_IDF_TARGET_ESP32P4
+#if CONFIG_IDF_TARGET_ESP32P4 || defined(BOARD_WAVESHARE_S3_ETH)
 "netMode~1~3~S:WiFi:Ethernet:Eth+AP~Network interface selection\n"
 #else
 "netMode~0~3~S:WiFi:Ethernet:Eth+AP~Network interface selection\n"

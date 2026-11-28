@@ -12,6 +12,20 @@
 
 #define ALLOW_SPACES false // set true to allow whitespace in configs.txt key values
 
+// local change: Waveshare ESP32-S3-ETH (onboard W5500 over SPI, WS2812 on GPIO21).
+// Enable per build with: --build-property "compiler.cpp.extra_flags=-DBOARD_WAVESHARE_S3_ETH"
+// Pins are applied when netMode is Ethernet or Eth+AP (default netMode becomes Ethernet).
+#ifdef BOARD_WAVESHARE_S3_ETH
+#define ETH_CS   14
+#define ETH_INT  10
+#define ETH_RST  9
+#define ETH_SCLK 13
+#define ETH_MISO 12
+#define ETH_MOSI 11
+#define LED_GPIO_NUM 21
+#define USE_WS2812
+#endif
+
 // web server ports
 #define HTTP_PORT 80 // app access
 #define HTTPS_PORT 443 // secure app access
