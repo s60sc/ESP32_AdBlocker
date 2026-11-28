@@ -283,6 +283,8 @@ static esp_reset_reason_t printResetReason() {
     case ESP_RST_DEEPSLEEP: LOG_INF("Reset after exiting deep sleep mode"); break;
     case ESP_RST_BROWNOUT: LOG_INF("Software reset due to brownout"); break;
     case ESP_RST_SDIO: LOG_INF("Reset over SDIO"); break;
+    case ESP_RST_USB: LOG_INF("Reset by USB peripheral"); break; // local change
+    case ESP_RST_JTAG: LOG_INF("Reset by JTAG"); break; // local change
     default: LOG_WRN("Unhandled reset reason"); break;
   }
   showBacktrace();
@@ -760,6 +762,9 @@ void logReleaseEspLog() {
 
 bool logSetup() {
   // prep logging environment
+  // local change: a USB/JTAG, reset-pin or power-on reset is not a crash, even within the first ping interval
+  esp_reset_reason_t rr = esp_reset_reason();
+  if (rr == ESP_RST_POWERON || rr == ESP_RST_EXT || rr == ESP_RST_USB || rr == ESP_RST_JTAG) crashLoop = 0;
   if (crashLoop == MAGIC_NUM) snprintf(startupFailure, SF_LEN, STARTUP_FAIL "Crash loop detected, check log %s", (brownoutStatus == 'B' || brownoutStatus == 'R') ? "(brownout)" : " ");
   crashLoop = MAGIC_NUM;
   if (logHandle == NULL) {

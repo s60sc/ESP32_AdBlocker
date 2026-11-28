@@ -65,6 +65,7 @@ char timezone[FILE_NAME_LEN] = "GMT0";
 char ntpServer[MAX_HOST_LEN] = "pool.ntp.org";
 
 int netMode = 0; // 0=WiFi only, 1=Ethernet only, 2=Ethernet+AP
+static bool ethWaitLink = false; // local change: Ethernet chip up but no link/IP at boot, fell back to WiFi; restart when cable gives an IP
 
 #if CONFIG_IDF_TARGET_ESP32P4
 // Waveshare ESP32-P4-NANO onboard IP101GRI RMII PHY
@@ -185,6 +186,12 @@ static void onNetEvent(arduino_event_id_t event, arduino_event_info_t info) {
     case ARDUINO_EVENT_ETH_CONNECTED: LOG_INF("Ethernet connected, MAC: %s", ETH.macAddress().c_str()); break;
     case ARDUINO_EVENT_ETH_STOP: LOG_INF("Ethernet Stopped"); break;
     case ARDUINO_EVENT_ETH_GOT_IP: {
+      if (ethWaitLink) {
+        // local change: cable plugged in after a WiFi fallback, restart to run on Ethernet
+        ethWaitLink = false;
+        doRestart("Ethernet link now available");
+        break;
+      }
       LOG_INF("Ethernet IP, use '%s://%s' to connect", useHttps ? "https" : "http", formatIPstr()); 
       if (netMode == 2) WiFi.AP.enableNAPT(true);
       if (pingHandle == NULL) startPing(); // Start ping monitor when IP is guaranteed
@@ -340,6 +347,7 @@ static bool startEth(bool firstcall) {
     }
 #endif
 
+    if (hostName[0]) ETH.setHostname(hostName); // local change: show device name in router DHCP list
     // Apply static IP to Ethernet if configured in existing fields
     if (strlen(ST_ip) > 1) {
       IPAddress _ip, _gw, _sn, _ns1, _ns2;
@@ -362,12 +370,14 @@ static bool startEth(bool firstcall) {
   while (!ETH.linkUp() && millis() - startAttemptTime < 8000) delay(100);
   if (!ETH.linkUp()) {
     LOG_WRN("Ethernet link not up");
+    ethWaitLink = true;
     return false; // Abort early to prevent resource leaks
   }
   startAttemptTime = millis();
   while (!ETH.localIP() && millis() - startAttemptTime < 8000) delay(100);
   if (!ETH.localIP()) {
     LOG_WRN("Ethernet no IP yet");
+    ethWaitLink = true;
     return false; // Abort early to prevent resource leaks
   }
   setupMdnsHost();
@@ -591,7 +601,7 @@ bool startNetwork(bool firstcall) {
       }
     } else {
       LOG_WRN("Ethernet start failed, falling back to WiFi");
-      ETH.end();
+      if (!ethWaitLink) ETH.end(); // local change: keep a started chip running to detect a later cable
       netMode = 0;
       // Anti-pattern fix: Only disable NAPT if WiFi AP mode is currently active
       if (WiFi.getMode() == WIFI_AP || WiFi.getMode() == WIFI_AP_STA) {
