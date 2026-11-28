@@ -52,6 +52,7 @@
 #define NEG_TTL_MAX        120    // cap NXDOMAIN / NODATA TTL (s)
 #define NODATA_TTL         30     // negative answer without SOA (s)
 #define SYNTH_TTL          60     // TTL of synthesized answers (s)
+#define PAUSE_TTL          30     // max TTL for blocklisted names answered during a pause (s)
 
 #define TYPE_A    1
 #define TYPE_AAAA 28
@@ -72,6 +73,7 @@ typedef struct {
   uint8_t srv;          // index of server last sent to
   uint8_t keyFlags;
   bool addedOpt;        // OPT appended by us for a non-EDNS client after a truncated reply
+  bool capTtl;          // blocklisted name forwarded during a pause: keep client caching short
   uint16_t upId, cliId;
   uint16_t qlen, qEnd;
   uint32_t deadline;
@@ -353,6 +355,15 @@ static uint32_t replyTtl(const uint8_t* p, int len, int qEnd) {
   return (minTtl < TTL_MIN) ? 0 : minTtl;
 }
 
+static void capTtls(uint8_t* p, int len, int qEnd, uint32_t maxTtl) {
+  int total = rrTotal(p), off = qEnd, t;
+  for (int i = 0; i < total; i++) {
+    off = rrAt(p, off, len, &t);
+    if (off < 0) return;
+    if (rd16(p + t) != TYPE_OPT && rd32(p + t + 4) > maxTtl) wr32(p + t + 4, maxTtl);
+  }
+}
+
 static void ageTtls(uint8_t* p, int len, int qEnd, uint32_t elapsed) {
   int total = rrTotal(p), off = qEnd, t;
   for (int i = 0; i < total; i++) {
@@ -538,7 +549,8 @@ static void handleUpstream(uint8_t* r, int len, const Peer* from) {
       len = qEnd;
     }
   }
-  cachePut(p->hash, r, len, qEnd);
+  if (p->capTtl) capTtls(r, len, qEnd, PAUSE_TTL);   // not cached: blocked again when the pause ends
+  else cachePut(p->hash, r, len, qEnd);
   wr16(r, p->cliId);
   memcpy(r + 12, p->query + 12, qEnd - 12);                       // client's question casing
   sendClient(r, len, &p->cli);
@@ -566,7 +578,8 @@ static void handleClient(uint8_t* q, int len, const Peer* cli) {
     sendClient(txbuf, n, cli);
     return;
   }
-  if (isDomainBlocked(domain)) {
+  bool pausedHit = false;
+  if (isDomainBlocked(domain, &pausedHit)) {
     LOG_VRB("Q '%s' type=%u -> blocked", domain, qtype);
     int n = synthAddress(q, qEnd, qtype, txbuf, zero, zero);
     sendClient(txbuf, n, cli);
@@ -584,7 +597,7 @@ static void handleClient(uint8_t* q, int len, const Peer* cli) {
     if (rd16(q + opt + 2) > EDNS_MAX) wr16(q + opt + 2, EDNS_MAX);
   }
   uint32_t hash = keyHash(q, qEnd, flags);
-  int n = cacheGet(hash, q, qEnd, txbuf);
+  int n = pausedHit ? 0 : cacheGet(hash, q, qEnd, txbuf);   // paused listed names: always fresh, short TTL
   if (n) {
     statHits++;
     LOG_VRB("Q '%s' type=%u -> cache", domain, qtype);
@@ -609,6 +622,7 @@ static void handleClient(uint8_t* q, int len, const Peer* cli) {
   slot->cli = *cli;
   slot->hash = hash;
   slot->keyFlags = flags;
+  slot->capTtl = pausedHit;
   slot->upId = newUpId();
   wr16(slot->query, slot->upId);
   slot->used = true;

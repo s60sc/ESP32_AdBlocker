@@ -549,6 +549,11 @@
         transition: background 0.15s;
       }
 
+      .pause-btn {
+        min-width: 0;
+        margin: 0 0.35rem 0.35rem 0;
+      }
+
       .action-link {
         display: inline-block;
         margin-left: 0.65rem;
@@ -704,6 +709,19 @@
                   <input type="checkbox" class="configItem" id="zzzAdblockOn" value="0">
                   <label class="slider" for="zzzAdblockOn"></label>
                 </div>
+              </td>
+            </tr>
+            <tr>
+              <td>
+                Pause blocking
+                <span class="field-hint">Temporarily let everything through; blocking resumes automatically (or after a reboot)</span>
+              </td>
+              <td>
+                <button type="button" class="action-btn pause-btn" id="pause5" value="1">5 min</button>
+                <button type="button" class="action-btn pause-btn" id="pause30" value="1">30 min</button>
+                <button type="button" class="action-btn pause-btn" id="pause120" value="1">2 hours</button>
+                <button type="button" class="action-btn pause-btn" id="pause0" value="1">Resume</button>
+                <input type="text" class="configItem readonly-field" id="pauseLeft" value="" readonly>
               </td>
             </tr>
           </table>
@@ -889,6 +907,11 @@
           else if (key == "settings") getConfig("01");
           else if (key == "ethernet") getConfig("0123");
           else if (key == "fileURLn") return;
+          else if (/^pause\d+$/.test(key)) {
+            // local change: timed pause buttons -> /control?pauseMin=N
+            if (fromUser) { lastActionKey = key; setActionFeedback(key, key == 'pause0' ? 'Resuming...' : 'Pausing...'); sendPause(key.substring(5)); }
+            return;
+          }
           else if (key == "xStop" || key == "zzCustom") {
             if (fromUser) sendAction(key, value, 'Sending...');
             return;
@@ -901,6 +924,18 @@
           else if (fromUser) sendControl(key, value); 
         }
         else if (dest == CLASS) {}
+      }
+
+      async function sendPause(minutes) {
+        try {
+          const response = await fetch('/control?pauseMin=' + encodeURIComponent(minutes));
+          const reply = response.ok ? (await response.text()).trim() : '';
+          if (reply) showAlert(reply);
+          else setActionFeedback(lastActionKey, 'Request failed (' + response.status + ')', 'err');
+          getConfig('012');
+        } catch (err) {
+          setActionFeedback(lastActionKey, 'Connection error', 'err');
+        }
       }
 
       async function sendAction(key, value, pendingMsg) {

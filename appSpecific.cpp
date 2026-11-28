@@ -16,6 +16,22 @@ static size_t minMemory; // min free memory after vector populated
 static const uint16_t maxLineLen = 1024; // max length of line processed in downloaded blocklists
 static uint8_t maxDomLen; // max length of domain name in blocklist
 static char fileURL[IN_FILE_NAME_LEN] = {0};
+static char fileURL2[IN_FILE_NAME_LEN] = {0}; // local change: optional extra blocklists, merged
+static char fileURL3[IN_FILE_NAME_LEN] = {0};
+static volatile bool pauseOn = false;          // local change: timed pause of blocking
+static uint32_t pauseUntilMs = 0;
+static bool pauseShown = false;                // pauseLeft status text shows a pause
+// local change: a user Reload restarts the device; this survives the soft restart so that boot
+// downloads fresh lists instead of only restoring the flash snapshot
+#define RELOAD_MAGIC 0x52454C44                // "RELD"
+static RTC_NOINIT_ATTR uint32_t reloadRequest;
+static bool forcedReload = false;
+
+bool blockingPaused() {
+  // cheap check for dnsTask; expiry is reported by doAppPing()
+  if (pauseOn && (int32_t)(millis() - pauseUntilMs) >= 0) pauseOn = false;
+  return pauseOn;
+}
 static char fmtStorageSize[FILE_NAME_LEN];
 
 static int timeoutVal = 10000; // 10 secs on download stream data being available
@@ -204,7 +220,8 @@ static bool updateCustomFile(char* domainName, bool doDelete) {
   return false;
 }
 
-bool isDomainBlocked(const char* domainName) {
+bool isDomainBlocked(const char* domainName, bool* pausedHit) {
+  if (pausedHit) *pausedHit = false;
   // normalize: strip trailing root dot, force lowercase, strip leading "www."
   // (matches formatDomain() used when populating the blocklist)
   char normName[IN_FILE_NAME_LEN];
@@ -238,6 +255,11 @@ bool isDomainBlocked(const char* domainName) {
       if (blocked) strlcpy(lastBlockedDomain, lookupName, sizeof(lastBlockedDomain));
     }
     blUnlock();
+    if (blocked && blockingPaused()) {
+      // listed but blocking is paused: let it through, caller shortens the TTL
+      blocked = false;
+      if (pausedHit) *pausedHit = true;
+    }
 
     // Mitigate stat overcounting:
     // 1. Skip reverse-DNS PTR lookups (*.in-addr.arpa / *.ip6.arpa) which are not real domain visits.
@@ -393,9 +415,16 @@ static bool loadCustomCAs() {
   return true;
 }
 
-static bool downloadBlockList() {
-  // download blocklist file from github
+static bool downloadOne(const char* url) {
+  // download one blocklist file and append it to the list (local change: was fixed to fileURL)
   bool res = false;
+  char host[64] = GITHUB_HOST;                  // reachability precheck against the URL's own host
+  const char* h = strstr(url, "://");
+  if (h) {
+    h += 3;
+    size_t hl = strcspn(h, "/:?");
+    if (hl > 0 && hl < sizeof(host)) { memcpy(host, h, hl); host[hl] = 0; }
+  }
 
   // try own obtained certificate first if available,
   // then try IDF Certificate Bundle
@@ -404,11 +433,11 @@ static bool downloadBlockList() {
   NetworkClientSecure wclient;
   if (loadCustomCAs()) {
     LOG_INF("Try own obtained certificate");
-    res = remoteServerConnect(wclient, GITHUB_HOST, HTTPS_PORT, g_caBuf, BLOCKLIST);
+    res = remoteServerConnect(wclient, host, HTTPS_PORT, g_caBuf, BLOCKLIST);
   } 
   if (!res) {
     LOG_INF("Try IDF Certificate Bundle");
-    res = remoteServerConnect(wclient, GITHUB_HOST, HTTPS_PORT, BLOCKLIST);
+    res = remoteServerConnect(wclient, host, HTTPS_PORT, BLOCKLIST);
   }
 
   if (res) {
@@ -417,9 +446,9 @@ static bool downloadBlockList() {
     size_t downloadSize = 0;
     char progStr[10];
 
-    if (https.begin(wclient, fileURL)) {
+    if (https.begin(wclient, url)) {
       downloading = true;
-      LOG_INF("Downloading %s\n", fileURL);
+      LOG_INF("Downloading %s\n", url);
       int httpCode = https.GET();
       if (httpCode > 0) {
         uint32_t loadTime = millis();
@@ -531,18 +560,40 @@ static bool downloadBlockList() {
     } else {
       char errBuf[100] = {0};
       wclient.lastError(errBuf, 100);
-      LOG_ERR("Could not connect to %s, err: %s", fileURL, errBuf);
+      LOG_ERR("Could not connect to %s, err: %s", url, errBuf);
     }
     https.end();
   } 
 
   remoteServerClose(wclient);
+  return res;
+}
+
+static bool downloadBlockList() {
+  // local change: primary URL (must succeed) plus optional extra URLs (best effort), merged and deduplicated
+  const char* urls[] = {fileURL, fileURL2, fileURL3};
+  bool res = false;
+  int extras = 0, extrasOk = 0;
+  for (int i = 0; i < 3 && !stopLoad; i++) {
+    if (!urls[i][0]) continue;
+    bool ok = downloadOne(urls[i]);
+    if (i == 0) {
+      res = ok;
+      if (!ok) break;                          // primary failed: caller keeps the previous list
+    } else {
+      extras++;
+      if (ok) extrasOk++;
+      else LOG_ALT("Extra blocklist %s failed to load, skipped", urls[i]);
+    }
+  }
   if (stopLoad) {
     LOG_ALT("Blocklist load stopped by user request");
     updateConfigVect("loadProg", "Stopped");
-    res = true;
-  } else if (res) updateConfigVect("loadProg", "Complete");
-  else updateConfigVect("loadProg", "Failed");
+    return true;
+  }
+  if (res && extras) LOG_ALT("Blocklists loaded: primary + %d of %d extra, %lu domains in total",
+                             extrasOk, extras, (unsigned long)(itemsLoaded > 2 ? itemsLoaded - 2 : 0));
+  updateConfigVect("loadProg", res ? (extrasOk < extras ? "Complete (extra failed)" : "Complete") : "Failed");
   return res;
 }
 
@@ -995,6 +1046,7 @@ static bool loadBlockList(const char* reason) {
     setLamp(DevStatus::DOWNLOAD); //Change Status LED
     if (timeSynchronized || !useSecure) {
       if (canReplace && itemsLoaded > 2) resetBlocklistStorage(); // fresh build, not merge
+      forcedReload = false;                       // local change: download attempted
       res = downloadBlockList();
       if (!res && (canReplace || itemsLoaded <= 2)) resetBlocklistStorage();
       if (res) {
@@ -1044,6 +1096,8 @@ static bool loadBlockList(const char* reason) {
 
 bool appSetup() {
   if (!blMutex) blMutex = xSemaphoreCreateMutex();
+  forcedReload = (reloadRequest == RELOAD_MAGIC); // local change
+  reloadRequest = 0;
   while (!fileURL[0]) {
     LOG_ALT("Enter blocklist URL on web page ...");
     delay(30000); // wait for file URL to be entered
@@ -1069,6 +1123,7 @@ bool appSetup() {
   resetBlocklistStorage();
   updateConfigVect("blockCnt", "0");
   updateConfigVect("allowCnt", "0");
+  updateConfigVect("pauseLeft", "Off"); // local change: a reboot always resumes blocking
   if (netMode == 0 && !ST_SSID[0]) setLamp(DevStatus::AP_MODE);   // setup-needed state ASAP
   loadBlockList("Initial"); // best effort - DNS starts regardless
   if (netMode == 0 && !ST_SSID[0]) setLamp(DevStatus::AP_MODE); //Change Status LED
@@ -1092,6 +1147,8 @@ bool updateAppStatus(const char* variable, const char* value, bool fromUser) {
     updateConfigVect("allowCnt", cntStr);
   }
   else if (!strcmp(variable, "fileURLc")) strncpy(fileURL, value, IN_FILE_NAME_LEN - 1);
+  else if (!strcmp(variable, "fileURL2")) strlcpy(fileURL2, value, sizeof(fileURL2)); // local change
+  else if (!strcmp(variable, "fileURL3")) strlcpy(fileURL3, value, sizeof(fileURL3)); // local change
   else if (!strcmp(variable, "maxDomains")) maxDomains = intVal * 1000;
   else if (!strcmp(variable, "minMemory")) minMemory = intVal * 1024;
   else if (!strcmp(variable, "maxDomLen")) maxDomLen = intVal;
@@ -1119,12 +1176,31 @@ bool updateAppStatus(const char* variable, const char* value, bool fromUser) {
         updateConfigVect("fileURLc", value);
         updateStatus("save", "0");
       }
+      reloadRequest = RELOAD_MAGIC;            // local change: force download after restart
       doRestart("Reload blocklist request");
     } 
   }
   else if (fromUser && !strcmp(variable, "zzCustom")) {
     STORAGE.remove(CUSTOM_FILE_PATH);
     ACTION_RESULT("Deleted custom blocklist file");
+  }
+  else if (fromUser && !strcmp(variable, "pauseMin")) {
+    // local change: pause blocking for N minutes (0 = resume now); not persisted, a reboot resumes
+    if (intVal > 0 && intVal <= 24 * 60) {
+      pauseUntilMs = millis() + (uint32_t)intVal * 60000;
+      pauseOn = true;
+      pauseShown = true;
+      time_t until = getEpoch() + intVal * 60;
+      char untilStr[40];
+      strftime(untilStr, sizeof(untilStr), "Paused until %H:%M", localtime(&until));
+      updateConfigVect("pauseLeft", untilStr);
+      ACTION_RESULT("Ad blocking paused for %d min", intVal);
+    } else {
+      pauseOn = false;
+      pauseShown = false;
+      updateConfigVect("pauseLeft", "Off");
+      ACTION_RESULT("Ad blocking resumed");
+    }
   }
   else if (!strcmp(variable, "zzzAdblockOn")) {
     adBlockOn = (bool)intVal;
@@ -1196,9 +1272,14 @@ bool appDataFiles() {
 
 void doAppPing(bool timeSynced) {
   static bool timeSyncRetryDone = false;
+  if (pauseShown && !blockingPaused()) {      // local change: timed pause ended
+    pauseShown = false;
+    updateConfigVect("pauseLeft", "Off");
+    LOG_ALT("Ad blocking pause ended, blocking again");
+  }
   if (timeSynced && !timeSyncRetryDone) {
     timeSyncRetryDone = true;
-    if (!lastLoadMs) loadBlockList("Retry");
+    if (!lastLoadMs || forcedReload) loadBlockList("Retry"); // local change: forced after user Reload
   } else if (checkAlarm() && fileURL[0]) loadBlockList("Scheduled");
 }
 
@@ -1237,6 +1318,8 @@ alarmHour~4~1~N~Hour of Day when Run Blocklist Update
 "useSnap~1~1~C~Store copy of blocklist in flash\n"
 "rebindOn~1~1~C~Block DNS rebinding (public names to private IPs)\n"
 "rebindOk~plex.direct~1~T~Domains allowed private IPs (comma separated)\n"
+"fileURL2~~1~T~Extra blocklist URL 2 (optional, merged)\n"
+"fileURL3~~1~T~Extra blocklist URL 3 (optional, merged)\n"
 R"~(
 maxDomains~200~1~N~Max number of domains (* 1000)
 minMemory~128~1~N~Minimum free memory (KB)
@@ -1260,6 +1343,7 @@ zLoad~Reload~2~A~Reload Blocklist
 xStop~Stop Load~2~A~Stop Blocklist Load
 zzCustom~Clear~2~A~Clear custom blocklist
 zzzAdblockOn~1~2~C~Enable AdBlocker
+pauseLeft~Off~2~D~Blocking pause status
 ethCS~-1~3~N~Ethernet CS pin
 ethInt~-1~3~N~Ethernet Interrupt pin
 ethRst~-1~3~N~Ethernet Reset pin

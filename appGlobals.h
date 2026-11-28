@@ -148,7 +148,8 @@ enum DnsResult : uint8_t {
   DNS_NODATA   = 4   // upstream RCODE 0, 0 answers   -> reply RCODE 0, ancount 0
 };
 
-bool isDomainBlocked(const char* domainName); // Normalizes name (incl. www.) and checks blocklist (thread-safe)
+bool isDomainBlocked(const char* domainName, bool* pausedHit = nullptr); // Normalizes name (incl. www.) and checks blocklist (thread-safe); pausedHit: listed but pause active
+bool blockingPaused(); // local change: timed pause active
 DnsResult checkBlocklist(const char* domainName, IPAddress& retIP); // Returns BLOCKED (retIP=0.0.0.0) or RESOLVED (not in list)
 DnsResult resolveDomainStatus(const char* domainName, IPAddress& retIP); // Synchronous upstream UDP resolve (web UI): RESOLVED, NXDOMAIN, NODATA, or SERVFAIL
 IPAddress resolveDomain(const char* domainName); // Legacy wrapper: returns IP or 0.0.0.0 on any failure
