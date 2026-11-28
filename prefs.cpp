@@ -132,6 +132,30 @@ static void loadVectItem(const std::string& keyValGrpLabel) {
   if (configs.size() > MAX_CONFIGS) LOG_ERR("Config file entries: %u exceed max: %u", configs.size(), MAX_CONFIGS);
 }
 
+static void saveConfigVect();
+
+static void mergeDefaultConfigs() {
+  // local change: add keys that exist in the built-in defaults (appConfig) but not in configs.txt,
+  // so new settings appear after a firmware update without a CFG_VER bump (which wipes /data)
+  std::istringstream ss(appConfig);
+  std::string line;
+  int added = 0;
+  if (psramFound()) heap_caps_malloc_extmem_enable(MIN_RAM);
+  while (std::getline(ss, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    size_t d = line.find(DELIM);
+    if (line.empty() || d == std::string::npos || d == 0) continue;
+    if (getKeyPos(line.substr(0, d)) >= 0) continue;
+    loadVectItem(line);
+    std::sort(configs.begin(), configs.end(), [] (const std::vector<std::string> &a, const std::vector<std::string> &b) {
+      return a[0] < b[0];});
+    LOG_INF("Added new config setting %s", line.substr(0, d).c_str());
+    added++;
+  }
+  if (psramFound()) heap_caps_malloc_extmem_enable(MAX_RAM);
+  if (added) saveConfigVect();
+}
+
 static void saveConfigVect() {
   File file = STORAGE.open(CONFIG_FILE_PATH, FILE_WRITE);
   char configLine[FILE_NAME_LEN + 101];
@@ -837,8 +861,20 @@ static bool checkConfigFile() {
   }
   file.close();
   if (!goodFile) {
+#ifdef CUSTOM_FILE_PATH
+    // local change: keep the user's custom block/allow list across a config reset
+    String custom;
+    File cf = STORAGE.open(CUSTOM_FILE_PATH, FILE_READ);
+    if (cf) { custom = cf.readString(); cf.close(); }
+#endif
     deleteFolderOrFile(DATA_DIR);
     STORAGE.mkdir(DATA_DIR);
+#ifdef CUSTOM_FILE_PATH
+    if (custom.length()) {
+      cf = STORAGE.open(CUSTOM_FILE_PATH, FILE_WRITE);
+      if (cf) { cf.print(custom); cf.close(); LOG_INF("Kept %s across config reset", CUSTOM_FILE_PATH); }
+    }
+#endif
   }
   return goodFile;
 }
@@ -850,6 +886,7 @@ bool loadConfig() {
   if (!res) res = checkConfigFile(); // to recreate file if deleted on first call
   if (res) {
     loadConfigVect();
+    mergeDefaultConfigs(); // local change
     //showConfigVect();
     loadPrefs(); // overwrites any corresponding entries in config
     // load variables from stored config vector

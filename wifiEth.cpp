@@ -566,6 +566,7 @@ static void timeSyncCallback(struct timeval *tv) {
   // wait for local time to sync with NTP server
   LOG_INF("Time synced with NTP: %s, using timezone: %s", ntpServer, timezone);
   timeSynchronized = true;
+  runStatusCheck(); // local change: start the post-NTP blocklist retry now, not at the next ping (~30 s)
 }
 
 // Helper to wait for network interface to become ready (synchronous barrier)

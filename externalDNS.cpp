@@ -18,6 +18,8 @@
  * - Upstream: ST_ns1 then ST_ns2 on timeout/SERVFAIL; the primary is swapped after repeated
  *   timeouts. Client EDNS buffer size is clamped to 1232 because lwIP here cannot reassemble
  *   fragmented UDP. Non-EDNS clients get oversized answers trimmed to 512 bytes instead of TC.
+ * - DNS rebinding protection: a public name whose answer contains a private / loopback / link-local
+ *   address gets an empty answer instead (allow-list rebindOk, e.g. plex.direct).
  * The synchronous resolveDomainStatus() path is kept for the web UI's "Add Domain" check.
  */
 //
@@ -104,7 +106,9 @@ static Pending* pending = NULL;
 static CacheSlot* cache = NULL;
 static uint8_t primarySrv = 0;
 static uint8_t srvTimeouts[2] = {0, 0};
-static uint32_t statQueries = 0, statHits = 0, statForwarded = 0, statTimeouts = 0;
+static uint32_t statQueries = 0, statHits = 0, statForwarded = 0, statTimeouts = 0, statRebind = 0;
+bool rebindProtect = true;
+char rebindAllow[IN_FILE_NAME_LEN] = "plex.direct";
 
 static uint8_t txbuf[MAX_PKT];
 
@@ -259,6 +263,50 @@ static bool isLocalName(const char* host) {
   if (strstr(host, "wpad") == host) return true;
   if (n >= 5 && !strcmp(host + n - 5, ".home")) return true;
   if (n >= 6 && !strcmp(host + n - 6, ".local")) return true;
+  return false;
+}
+
+/************************ rebinding protection **************************/
+
+static bool isPrivate4(const uint8_t* a) {
+  return a[0] == 0 || a[0] == 10 || a[0] == 127 || (a[0] == 169 && a[1] == 254) ||
+         (a[0] == 172 && (a[1] & 0xF0) == 16) || (a[0] == 192 && a[1] == 168);
+}
+
+static bool isPrivate6(const uint8_t* a) {
+  static const uint8_t mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xFF,0xFF};
+  bool lowZero = true;
+  for (int i = 0; i < 15; i++) if (a[i]) { lowZero = false; break; }
+  if (lowZero && a[15] <= 1) return true;                    // :: and ::1
+  if ((a[0] & 0xFE) == 0xFC) return true;                    // fc00::/7 unique local
+  if (a[0] == 0xFE && (a[1] & 0xC0) == 0x80) return true;    // fe80::/10 link local
+  if (!memcmp(a, mapped, 12)) return isPrivate4(a + 12);     // ::ffff:a.b.c.d
+  return false;
+}
+
+static bool rebindAllowed(const char* name) {
+  // name equals or is a subdomain of an entry in rebindAllow
+  size_t n = strlen(name);
+  const char* e = rebindAllow;
+  while (*e) {
+    const char* end = strchr(e, ',');
+    size_t el = end ? (size_t)(end - e) : strlen(e);
+    if (el && el <= n && !strncasecmp(name + n - el, e, el) && (el == n || name[n - el - 1] == '.')) return true;
+    if (!end) break;
+    e = end + 1;
+  }
+  return false;
+}
+
+static bool hasPrivateAnswer(const uint8_t* r, int len, int qEnd) {
+  int an = rd16(r + 6), off = qEnd, t;
+  for (int i = 0; i < an; i++) {
+    off = rrAt(r, off, len, &t);
+    if (off < 0) return false;
+    uint16_t type = rd16(r + t), rdl = rd16(r + t + 8);
+    if (type == TYPE_A && rdl == 4 && isPrivate4(r + t + 10)) return true;
+    if (type == TYPE_AAAA && rdl == 16 && isPrivate6(r + t + 10)) return true;
+  }
   return false;
 }
 
@@ -480,6 +528,16 @@ static void handleUpstream(uint8_t* r, int len, const Peer* from) {
     for (int i = 0; i < an + ns && off >= 0; i++) off = rrAt(r, off, len, &t);
     if (off > 0) { len = off; wr16(r + 10, 0); }
   }
+  if (rebindProtect && hasPrivateAnswer(r, len, qEnd)) {
+    char name[MAX_HOSTNAME];
+    if (parseDNSname(p->query, 12, name, sizeof(name), p->qlen) > 0 && !rebindAllowed(name)) {
+      statRebind++;
+      LOG_INF("DNS rebinding blocked: %s resolves to a private address", name);
+      r[3] &= 0xF0;                                      // NOERROR, keep RA/AD/CD
+      wr16(r + 6, 0); wr16(r + 8, 0); wr16(r + 10, 0);  // empty answer (cached as NODATA)
+      len = qEnd;
+    }
+  }
   cachePut(p->hash, r, len, qEnd);
   wr16(r, p->cliId);
   memcpy(r + 12, p->query + 12, qEnd - 12);                       // client's question casing
@@ -595,9 +653,10 @@ static void dnsTask(void *parameter) {
 void dnsStats() {
   uint32_t inFlight = 0;
   if (pending) for (int i = 0; i < MAX_PENDING; i++) if (pending[i].used) inFlight++;
-  LOG_INF("DNS: %lu queries, %lu cache hits (%lu%%), %lu forwarded, %lu upstream timeouts, %lu in flight, %lu dropped, upstream %s",
-          statQueries, statHits, statQueries ? statHits * 100 / statQueries : 0, statForwarded, statTimeouts, inFlight,
-          statDropped, primarySrv ? ST_ns2 : ST_ns1);
+  LOG_INF("DNS: %lu queries, %lu cache hits (%lu%%), %lu forwarded, %lu in flight, upstream %s",
+          statQueries, statHits, statQueries ? statHits * 100 / statQueries : 0, statForwarded, inFlight,
+          primarySrv ? ST_ns2 : ST_ns1);
+  LOG_INF("DNS: %lu upstream timeouts, %lu dropped, %lu rebind blocked", statTimeouts, statDropped, statRebind);
 }
 
 static struct udp_pcb* udpOpen(uint16_t port, void* arg) {

@@ -1097,6 +1097,8 @@ bool updateAppStatus(const char* variable, const char* value, bool fromUser) {
   else if (!strcmp(variable, "maxDomLen")) maxDomLen = intVal;
   else if (!strcmp(variable, "showBL")) showBlockList(intVal); // not on web page
   else if (!strcmp(variable, "useSnap")) useSnap = (bool)intVal;
+  else if (!strcmp(variable, "rebindOn")) rebindProtect = (bool)intVal; // local change
+  else if (!strcmp(variable, "rebindOk")) strlcpy(rebindAllow, value, sizeof(rebindAllow)); // local change
   else if (fromUser && !strcmp(variable, "xStop")) {
     stopLoad = true;
     ACTION_RESULT("Blocklist load being stopped");
@@ -1230,11 +1232,11 @@ wifiTimeoutSecs~30~0~N~WiFi connect timeout (secs)
 usePing~1~0~C~Use ping
 alarmHour~4~1~N~Hour of Day when Run Blocklist Update
 )~"
-#if CONFIG_IDF_TARGET_ESP32P4
+// local change: snapshot on by default (16MB partitions.csv); also serves the list at boot while
+// a certificate-checked download waits for NTP. saveSnapshot() skips with a warning if flash is short.
 "useSnap~1~1~C~Store copy of blocklist in flash\n"
-#else
-"useSnap~0~1~C~Store copy of blocklist in flash\n"
-#endif
+"rebindOn~1~1~C~Block DNS rebinding (public names to private IPs)\n"
+"rebindOk~plex.direct~1~T~Domains allowed private IPs (comma separated)\n"
 R"~(
 maxDomains~200~1~N~Max number of domains (* 1000)
 minMemory~128~1~N~Minimum free memory (KB)

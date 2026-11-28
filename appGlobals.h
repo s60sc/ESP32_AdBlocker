@@ -129,6 +129,8 @@ bool appSetup();
 void prepDNS();
 void dnsCacheInit(); // local change: allocate DNS cache before blocklist storage
 void dnsStats();     // local change: DNS counters to log (System button)
+extern bool rebindProtect;              // local change: strip private addresses from public names
+extern char rebindAllow[IN_FILE_NAME_LEN]; // local change: comma separated domains exempt from rebind check
 void setLamp(DevStatus s);
 void setLamp(DevStatus s, Brightness b);
 
