@@ -1,16 +1,17 @@
 
 <!DOCTYPE html>
-<!-- 
-  s60sc 2022 
+<!--
+  s60sc 2022
   with improvements by @mrcodetastic
--->     
-<html>     
+-->
+<html>
   <head>
-    <meta charset="UTF-8">  
+    <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="light dark">
     <title>ESP32_AdBlocker</title>
     <link rel="icon" href='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y="80" font-size="80">⛔</text></svg>'>
-    
+
     <style>
       :root {
         /* Clean light slate palette */
@@ -32,6 +33,22 @@
         --headerBar: #0f172a;
         --sectionBg: #f8fafc;
         --switchOn: #16a34a;
+        --headingText: #0f172a;
+        --labelText: #334155;
+        --accentText: #1e40af;
+        --rowBorder: #f1f5f9;
+        --inputBorder: #cbd5e1;
+        --thBg: #f1f5f9;
+        --thText: #475569;
+        --badgeBg: #e2e8f0;
+        --okBg: #dcfce7;
+        --okText: #166534;
+        --warnBg: #fef3c7;
+        --warnText: #92400e;
+        --errBg: #fee2e2;
+        --errText: #991b1b;
+        --infoBg: #dbeafe;
+        --infoText: #1e40af;
 
         /* log colors */
         --warnColor: #f59e0b;
@@ -49,6 +66,39 @@
         --headingSize: 1.15rem;
         --subheadingSize: 0.85rem;
         --footerSize: 0.75rem;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --buttonLabel: #e2e8f0;
+          --itemInactive: #475569;
+          --menuBackground: #1e293b;
+          --inputText: #e2e8f0;
+          --pageText: #e2e8f0;
+          --mutedText: #94a3b8;
+          --inputBackground: #0f172a;
+          --readonlyBackground: #172033;
+          --itemBorder: #334155;
+          --pageBackground: #0f172a;
+          --headerBar: #020617;
+          --sectionBg: #172033;
+          --headingText: #f1f5f9;
+          --labelText: #cbd5e1;
+          --accentText: #93c5fd;
+          --rowBorder: #263449;
+          --inputBorder: #475569;
+          --thBg: #172033;
+          --thText: #94a3b8;
+          --badgeBg: #334155;
+          --okBg: #14532d;
+          --okText: #bbf7d0;
+          --warnBg: #78350f;
+          --warnText: #fde68a;
+          --errBg: #7f1d1d;
+          --errText: #fecaca;
+          --infoBg: #1e3a8a;
+          --infoText: #bfdbfe;
+        }
       }
 
       * { box-sizing: border-box; }
@@ -88,7 +138,8 @@
         flex-wrap: wrap;
         align-items: center;
         gap: 0.35rem;
-        padding: 0.65rem 1.25rem;
+        /* bar spans the window, its content lines up with the centred 820px page column */
+        padding: 0.65rem max(1.25rem, calc((100% - 820px) / 2 + 1rem));
         background: var(--headerBar);
         box-shadow: 0 2px 8px rgba(15, 23, 42, 0.15);
       }
@@ -101,6 +152,14 @@
         padding-right: 1rem;
         letter-spacing: -0.01em;
         white-space: nowrap;
+      }
+
+      .brand-host {
+        color: #94a3b8;
+        font-weight: 500;
+        font-size: 0.85rem;
+        margin-left: 0.5rem;
+        letter-spacing: 0;
       }
 
       .tab button {
@@ -155,15 +214,17 @@
 
       .alertMsg {
         position: fixed;
-        left: 50%;
+        left: 1rem;
+        right: 1rem;
         bottom: 1.25rem;
-        transform: translateX(-50%);
+        text-align: center;
         z-index: 100;
         pointer-events: none;
       }
 
       #alertText:not(:empty) {
         display: inline-block;
+        max-width: 100%;
         background: #1e293b;
         color: #ffffff;
         padding: 0.6rem 1.15rem;
@@ -172,12 +233,13 @@
         font-weight: 500;
         box-shadow: 0 4px 14px rgba(15, 23, 42, 0.25);
         border-left: 4px solid var(--buttonReady);
+        overflow-wrap: anywhere;
       }
 
       .header {
         font-size: var(--headingSize);
         font-weight: 700;
-        color: #0f172a;
+        color: var(--headingText);
         margin-bottom: 0.25rem;
       }
 
@@ -313,7 +375,7 @@
         font-weight: 500;
         color: var(--inputText);
         background: var(--inputBackground);
-        border: 1px solid #cbd5e1;
+        border: 1px solid var(--inputBorder);
         border-radius: 6px;
         padding: 0.42rem 0.65rem;
         transition: border-color 0.15s, box-shadow 0.15s;
@@ -327,7 +389,7 @@
 
       input.readonly-field {
         background: var(--readonlyBackground);
-        color: #334155;
+        color: var(--labelText);
         border-color: var(--itemBorder);
         font-weight: 600;
       }
@@ -395,6 +457,41 @@
       }
 
       /* Log viewer */
+      .log-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        margin-bottom: 0.85rem;
+      }
+
+      .log-verbose {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        font-size: 0.95rem;
+        font-weight: 600;
+        color: var(--headingText);
+      }
+
+      .log-verbose > label { cursor: pointer; }
+
+      .log-toolbar .btn-row .action-btn { min-width: 6.5rem; }
+
+      .action-btn.btn-quiet {
+        background: transparent;
+        color: var(--buttonReady);
+        border: 1px solid var(--buttonReady);
+      }
+
+      .action-btn.btn-quiet:hover {
+        background: var(--buttonReady);
+        color: var(--buttonText);
+      }
+
+      #appLog + .field-hint { margin-top: 0.4rem; }
+
       #appLog {
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Courier New", monospace;
         font-size: 0.82rem;
@@ -408,6 +505,7 @@
         background: #0f172a;
         color: #e2e8f0;
         white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
 
       .selectField {
@@ -434,8 +532,8 @@
       }
 
       .config-group th {
-        background: #f1f5f9;
-        color: #475569;
+        background: var(--thBg);
+        color: var(--thText);
         font-size: 0.8rem;
         font-weight: 700;
         text-transform: uppercase;
@@ -446,7 +544,7 @@
 
       .config-group td {
         padding: 0.65rem 1rem;
-        border-bottom: 1px solid #f1f5f9;
+        border-bottom: 1px solid var(--rowBorder);
         vertical-align: middle;
         font-size: 0.93rem;
       }
@@ -458,17 +556,38 @@
       .config-group td:first-child {
         width: 44%;
         font-weight: 600;
-        color: #334155;
+        color: var(--labelText);
       }
 
       .config-group td:last-child {
         width: 56%;
       }
 
+      .config-group td.wide {
+        width: auto;
+      }
+
+      /* label on one line, full-width field below (long URLs) */
+      .config-group tr.stack-label td {
+        width: auto;
+        border-bottom: none;
+        padding-bottom: 0.2rem;
+      }
+
+      .config-group tr.stack-input td {
+        width: auto;
+        padding-top: 0.1rem;
+      }
+
+      .config-group tr.stack-input input {
+        width: 100%;
+        max-width: none;
+      }
+
       /* Section header rows */
       .config-group tr.section-header td {
         background: var(--sectionBg);
-        color: #1e40af;
+        color: var(--accentText);
         font-size: 0.78rem;
         font-weight: 700;
         text-transform: uppercase;
@@ -493,13 +612,28 @@
       }
 
       .stats-title {
-        color: #1e40af;
+        color: var(--accentText);
         font-size: 0.78rem;
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.06em;
         margin-bottom: 0.75rem;
       }
+
+      .bl-status {
+        font-weight: 700;
+        border-radius: 8px;
+        padding: 0.55rem 0.9rem;
+        margin-bottom: 0.9rem;
+        background: var(--infoBg);
+        color: var(--infoText);
+        overflow-wrap: anywhere;
+      }
+
+      .bl-status:empty { display: none; }
+      .bl-status.bl-on { background: var(--okBg); color: var(--okText); }
+      .bl-status.bl-paused { background: var(--warnBg); color: var(--warnText); }
+      .bl-status.bl-off { background: var(--errBg); color: var(--errText); }
 
       .stats-grid {
         display: grid;
@@ -521,13 +655,49 @@
         margin-bottom: 0.2rem;
       }
 
+      .stat-note {
+        font-size: 0.75rem;
+        font-weight: 400;
+        color: var(--mutedText);
+      }
+
       .stat-value {
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Courier New", monospace;
         font-size: 1.45rem;
         font-weight: 700;
-        color: #0f172a;
+        color: var(--headingText);
         line-height: 1.2;
       }
+
+      .recent-box {
+        margin-top: 0.85rem;
+      }
+
+      .recent-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        max-height: 16rem;
+        overflow: auto;
+        border: 1px solid var(--itemBorder);
+        border-radius: 8px;
+        background: var(--sectionBg);
+      }
+
+      .recent-list li {
+        display: flex;
+        gap: 0.65rem;
+        padding: 0.45rem 0.75rem;
+        border-bottom: 1px solid var(--itemBorder);
+        cursor: pointer;
+        font-size: 0.86rem;
+        overflow-wrap: anywhere;
+      }
+
+      .recent-list li:last-child { border-bottom: none; }
+      .recent-list li:hover, .recent-list li:focus { background: var(--readonlyBackground); outline: none; }
+      .recent-list li.empty { cursor: default; color: var(--mutedText); }
+      .recent-list .rtime { flex: none; color: var(--mutedText); font-family: ui-monospace, Consolas, monospace; }
 
       .field-hint {
         display: block;
@@ -549,9 +719,19 @@
         transition: background 0.15s;
       }
 
-      .pause-btn {
-        min-width: 0;
-        margin: 0 0.35rem 0.35rem 0;
+      .btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.45rem;
+      }
+
+      .btn-row .action-btn {
+        min-width: 7.5rem;
+      }
+
+      .btn-row + .field-hint, .btn-row + input {
+        margin-top: 0.45rem;
       }
 
       .action-link {
@@ -601,39 +781,52 @@
         font-size: 0.82rem;
         font-weight: 600;
         vertical-align: middle;
-        background: #e2e8f0;
-        color: #334155;
+        background: var(--badgeBg);
+        color: var(--labelText);
+        overflow-wrap: anywhere;
       }
 
       .action-feedback.ok {
-        background: #dcfce7;
-        color: #166534;
+        background: var(--okBg);
+        color: var(--okText);
       }
 
       .action-feedback.warn {
-        background: #fef3c7;
-        color: #92400e;
+        background: var(--warnBg);
+        color: var(--warnText);
       }
 
       .action-feedback.err {
-        background: #fee2e2;
-        color: #991b1b;
+        background: var(--errBg);
+        color: var(--errText);
       }
 
       @media (max-width: 600px) {
-        .tab { padding: 0.5rem 0.75rem; }
-        .brand { width: 100%; margin-bottom: 0.35rem; }
+        .tab { padding: 0.45rem 0.5rem; gap: 0.25rem; }
+        .brand { width: 100%; margin-bottom: 0.2rem; padding-left: 0.25rem; }
+        /* menu: one row, equal widths */
+        .tab button.tablinks { flex: 1 1 0; min-width: 0; padding: 0.35rem 0.2rem; font-size: 0.8rem; white-space: nowrap; min-height: 36px; }
+        .container { margin-top: 0.75rem; padding: 0 0.5rem; }
+        .card { padding: 0.8rem; margin-bottom: 0.8rem; }
         .stats-grid { grid-template-columns: 1fr; }
         .action-btn { width: 100%; min-width: 0; }
-        .config-group td:first-child { width: 48%; padding: 0.55rem 0.65rem; }
-        .config-group td:last-child { width: 52%; padding: 0.55rem 0.65rem; }
+        /* button rows: one line, equal size, same height */
+        .btn-row { flex-wrap: nowrap; gap: 0.35rem; }
+        .btn-row .action-btn, .log-toolbar .btn-row .action-btn { flex: 1 1 0; width: auto; min-width: 0; padding: 0.4rem 0.25rem; font-size: 0.82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .log-toolbar { gap: 0.55rem; }
+        .log-toolbar .btn-row { width: 100%; }
+        .config-group table, .config-group tbody, .config-group tr, .config-group td { display: block; width: 100% !important; }
+        .config-group tr:not(.section-header) td { padding: 0.45rem 0.65rem; }
+        .config-group tr:not(.section-header) td:first-child:not(:last-child) { padding-bottom: 0.15rem; border-bottom: none; }
+        button { min-height: 40px; }
+        svg, .svgCols { height: 40px; }
       }
     </style>
   </head>
 
   <body>
     <div class="tab fixed">
-      <span class="brand">⛔ ESP32 AdBlocker</span>
+      <span class="brand">⛔ ESP32 AdBlocker<span class="brand-host" id="devHost"></span></span>
       <button class="tablinks active" name="AdBlocker" id="mainTab">AdBlocker</button>
       <button class="tablinks" name="ShowLog">Show Log</button>
       <button class="tablinks" name="EditConfig">Edit Config</button>
@@ -644,58 +837,69 @@
       <div id="AdBlocker" class="tabcontent" style="display:block">
         <div class="config-group" id="Main012">
           <div class="stats-card">
+            <div id="blStatus" class="displayonly bl-status"></div>
             <div class="stats-title">Statistics</div>
             <div class="stats-grid">
               <div class="stat-box">
-                <div class="stat-label">Allowed domains</div>
+                <div class="stat-label">Allowed queries <span class="stat-note">since restart</span></div>
                 <div id="allowCnt" class="displayonly stat-value">0</div>
               </div>
               <div class="stat-box">
-                <div class="stat-label">Blocked domains</div>
+                <div class="stat-label">Blocked queries <span class="stat-note">since restart</span></div>
                 <div id="blockCnt" class="displayonly stat-value">0</div>
+                <div id="blockPct" class="stat-note"></div>
               </div>
+            </div>
+            <div class="recent-box">
+              <div class="stat-label">Recently blocked <span class="stat-note">tap a name to check or unblock it</span></div>
+              <ul id="recentList" class="recent-list"><li class="empty">Nothing blocked yet</li></ul>
             </div>
           </div>
           <table>
-            <tr class="section-header"><td colspan="2">Blocklist Configuration</td></tr>
+            <tr class="section-header"><td colspan="2">Check or change a domain</td></tr>
+            <tr class="stack-label">
+              <td colspan="2">
+                Domain name
+                <span class="field-hint">Check if a domain is blocked, block it, or unblock (allow) it</span>
+              </td>
+            </tr>
+            <tr class="stack-input">
+              <td colspan="2"><input type="text" class="configItem nochange" id="fileURLn" placeholder="e.g. ads.example.com" value="" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search"></td>
+            </tr>
             <tr>
-              <td>Current blocklist URL</td>
-              <td><input type="text" class="configItem readonly-field" id="fileURLc" value="" readonly></td>
+              <td colspan="2" class="wide">
+                <div class="btn-row">
+                  <button type="button" class="action-btn" id="wLoad" value="1">Check</button>
+                  <button type="button" class="action-btn" id="uLoad" value="1">Block</button>
+                  <button type="button" class="action-btn" id="vLoad" value="1">Unblock</button>
+                </div>
+              </td>
+            </tr>
+            <tr class="section-header"><td colspan="2">Blocklist</td></tr>
+            <tr class="stack-label">
+              <td colspan="2">Current blocklist URL</td>
+            </tr>
+            <tr class="stack-input">
+              <td colspan="2"><input type="text" class="configItem readonly-field" id="fileURLc" value="" readonly></td>
+            </tr>
+            <tr>
+              <td>Download progress</td>
+              <td><input type="text" class="configItem readonly-field" id="loadProg" value="" readonly></td>
+            </tr>
+            <tr>
+              <td colspan="2" class="wide">
+                <div class="btn-row">
+                  <button type="button" class="action-btn" id="zLoad" value="1">Reload blocklist</button>
+                  <button type="button" class="action-btn" id="xStop" value="1" disabled>Stop download</button>
+                </div>
+                <span class="field-hint">Downloads the lists again; DNS keeps answering, blocking pauses briefly while the new list loads. To switch lists, enter a new https:// URL in the domain field first.</span>
+              </td>
             </tr>
             <tr>
               <td>
-                Domain name or new blocklist URL
-                <span class="field-hint">Enter a domain to add, delete, or check &mdash; or a new hosts file URL to reload</span>
+                Custom domains
+                <span class="field-hint">Your own blocks and unblocks, applied again after every reload. In the list a leading # marks an unblocked domain.</span>
               </td>
-              <td><input type="text" class="configItem nochange" id="fileURLn" placeholder="e.g. ads.example.com or https://.../hosts" value=""></td>
-            </tr>
-            <tr>
-              <td>Blocklist download progress</td>
-              <td><input type="text" class="configItem readonly-field" id="loadProg" value="" readonly></td>
-            </tr>
-            <tr class="section-header"><td colspan="2">Actions</td></tr>
-            <tr>
-              <td>Add to blocklist</td>
-              <td><button type="button" class="action-btn" id="uLoad" value="1">Add domain to blocklist</button></td>
-            </tr>
-            <tr>
-              <td>Delete from blocklist</td>
-              <td><button type="button" class="action-btn" id="vLoad" value="1">Delete specific domain name</button></td>
-            </tr>
-            <tr>
-              <td>Check domain</td>
-              <td><button type="button" class="action-btn" id="wLoad" value="1">Check if domain is blocked</button></td>
-            </tr>
-            <tr>
-              <td>Stop download</td>
-              <td><button type="button" class="action-btn" id="xStop" value="1">Stop blocklist download</button></td>
-            </tr>
-            <tr>
-              <td>Reload blocklist</td>
-              <td><button type="button" class="action-btn" id="zLoad" value="1">Reload blocklist</button></td>
-            </tr>
-            <tr>
-              <td>Clear custom blocklist</td>
               <td>
                 <button type="button" class="action-btn" id="zzCustom" value="1">Clear custom domains</button>
                 <a class="action-link" href="/web?custom.txt" target="_blank" rel="noopener">View custom domains &#8599;</a>
@@ -703,7 +907,10 @@
             </tr>
             <tr class="section-header"><td colspan="2">Service Control</td></tr>
             <tr>
-              <td>Enable AdBlocker</td>
+              <td>
+                Enable AdBlocker
+                <span class="field-hint">Off lets everything through until switched on again (kept after a restart)</span>
+              </td>
               <td>
                 <div class="switch">
                   <input type="checkbox" class="configItem" id="zzzAdblockOn" value="0">
@@ -714,13 +921,15 @@
             <tr>
               <td>
                 Pause blocking
-                <span class="field-hint">Temporarily let everything through; blocking resumes automatically (or after a reboot)</span>
+                <span class="field-hint">Temporarily let everything through; blocking resumes automatically (or after a restart). Takes effect within about a minute, as devices cache DNS answers.</span>
               </td>
               <td>
-                <button type="button" class="action-btn pause-btn" id="pause5" value="1">5 min</button>
-                <button type="button" class="action-btn pause-btn" id="pause30" value="1">30 min</button>
-                <button type="button" class="action-btn pause-btn" id="pause120" value="1">2 hours</button>
-                <button type="button" class="action-btn pause-btn" id="pause0" value="1">Resume</button>
+                <div class="btn-row">
+                  <button type="button" class="action-btn" id="pause5" value="1">5 min</button>
+                  <button type="button" class="action-btn" id="pause30" value="1">30 min</button>
+                  <button type="button" class="action-btn" id="pause120" value="1">2 hours</button>
+                  <button type="button" class="action-btn" id="pause0" value="1">Resume</button>
+                </div>
                 <input type="text" class="configItem readonly-field" id="pauseLeft" value="" readonly>
               </td>
             </tr>
@@ -730,42 +939,22 @@
 
       <div id="ShowLog" class="tabcontent">
         <div class="card">
-          <div class="grid-cols3" style="margin-bottom: 0.85rem;">
-            <div class="input-group" id="dbg-group" style="grid-column: span 2;">
-              <label for="dbgVerbose" class="header" title="Set verbose logging">Verbose Logging</label>
+          <div class="log-toolbar">
+            <div class="log-verbose" id="dbg-group">
               <div class="switch">
                 <input id="dbgVerbose" type="checkbox">
-                <label title="Outputs additional information to log" class="slider" for="dbgVerbose"></label>
+                <label title="Outputs additional information to log, e.g. every DNS query" class="slider" for="dbgVerbose"></label>
               </div>
+              <label for="dbgVerbose" title="Outputs additional information to log, e.g. every DNS query">Verbose logging</label>
             </div>
-            <div>
-              <svg>
-                <rect class="buttonRect" tabindex="0"/>
-                <text id="showsys" class="midText" text-anchor="middle" dominant-baseline="middle">System</text>
-              </svg>
-            </div>
-          </div>
-          <div class="grid-cols3" style="margin-bottom: 1rem;">
-            <div>
-              <svg>
-                <rect class="buttonRect" tabindex="0"/>
-                <text class="local midText" id="refreshLog" text-anchor="middle" dominant-baseline="middle">Refresh Log</text>
-              </svg>
-            </div>
-            <div>
-              <svg>
-                <rect class="buttonRect" tabindex="0"/>
-                <text class="local midText" id="clearLog" text-anchor="middle" dominant-baseline="middle">Clear Log</text>
-              </svg>
-            </div>
-            <div>
-              <svg>
-                <rect class="buttonRect" tabindex="0"/>
-                <text id="save" class="midText" text-anchor="middle" dominant-baseline="middle">Save</text>
-              </svg>
+            <div class="btn-row">
+              <button type="button" class="action-btn" id="refreshLog" value="1" title="Reload the log from the device">Refresh</button>
+              <button type="button" class="action-btn" id="showsys" value="1" title="Add memory, storage and DNS statistics to the log">System info</button>
+              <button type="button" class="action-btn btn-quiet" id="clearLog" value="1" title="Delete all log entries">Clear log</button>
             </div>
           </div>
           <div id="appLog"></div>
+          <div class="field-hint">New lines appear live while this tab is open.</div>
         </div>
       </div>
 
@@ -773,55 +962,20 @@
         <div class="card">
           <div class="header">Device Control</div>
           <div class="subheader" style="margin-bottom: 0.75rem;">Maintenance actions for rebooting or resetting stored files</div>
-          <div class="grid-cols3">
-            <div>
-              <svg class="svgCols">
-                <rect class="buttonRect" tabindex="0"/>
-                <text id="reset" class="midText" text-anchor="middle" dominant-baseline="middle">Reboot ESP</text>
-              </svg>
-            </div>
-            <div>
-              <svg class="svgCols">
-                <rect class="buttonRect" tabindex="0"/>
-                <text id="deldata" class="midText" text-anchor="middle" dominant-baseline="middle">Reload /data</text>
-              </svg>
-            </div>
-            <div>
-              <svg class="svgCols">
-                <rect class="buttonRect" tabindex="0"/>
-                <text id="clear" class="midText" text-anchor="middle" dominant-baseline="middle">Clear NVS</text>
-              </svg>
-            </div>
-            <div class="cfgTitle">
-              <div class="header">Configuration Sections</div>
-              <div class="subheader">Select a category to view or modify settings (press Save to persist changes)</div>
-            </div>
+          <div class="btn-row">
+            <button type="button" class="action-btn" id="reset" value="1">Reboot ESP</button>
+            <button type="button" class="action-btn btn-quiet" id="deldata" value="1">Factory reset /data</button>
+            <button type="button" class="action-btn btn-quiet" id="clear" value="1">Clear NVS</button>
           </div>
-          <div class="grid-cols4" style="margin-top: 0.75rem;">
-            <div>
-              <svg class="svgCols">
-                <rect class="buttonRect" tabindex="0"/>
-                <text id="wifi" class="midText" text-anchor="middle" dominant-baseline="middle">Network</text>
-              </svg>
-            </div>
-            <div>
-              <svg class="svgCols">
-                <rect class="buttonRect" tabindex="0"/>
-                <text id="settings" class="midText" text-anchor="middle" dominant-baseline="middle">Settings</text>
-              </svg>
-            </div>
-            <div>
-              <svg class="svgCols">
-                <rect class="buttonRect" tabindex="0"/>
-                <text id="ethernet" class="midText" text-anchor="middle" dominant-baseline="middle">Ethernet</text>
-              </svg>
-            </div>
-            <div>
-              <svg class="svgCols">
-                <rect class="buttonRect" tabindex="0"/>
-                <text id="save" class="midText" text-anchor="middle" dominant-baseline="middle">Save</text>
-              </svg>
-            </div>
+          <div class="cfgTitle">
+            <div class="header">Configuration Sections</div>
+            <div class="subheader" style="margin-bottom: 0.75rem;">Select a category to view or modify settings. Changes apply at once; press Save to keep them after a restart.</div>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="action-btn" id="wifi" value="1">Network</button>
+            <button type="button" class="action-btn" id="settings" value="1">Settings</button>
+            <button type="button" class="action-btn" id="ethernet" value="1">Ethernet</button>
+            <button type="button" class="action-btn" id="save" value="1">Save</button>
           </div>
         </div>
         <div class="config-group" id="Cfg"></div>
@@ -838,144 +992,274 @@
       let refreshInterval = 5000;
       let appClock = Math.ceil(Date.now() / 1000);
 
-      // Section headers inserted into dynamically generated Edit Config tables
-      const tableSections = {
-        AP_Pass: 'Access Point',
-        Auth_Name: 'Web Authentication',
-        ST_Pass: 'Wi-Fi Station',
-        ST_gw: 'IP & DNS',
-        alarmHour: 'Blocklist & System',
-        lampActiveHi: 'Status LED',
-        ethCS: 'Ethernet Interface'
+      // Edit Config: display order per config group (keys not listed follow in their usual order)
+      // Edit Config settings shown as label line + full width field line
+      const stackedKeys = ['fileURL2', 'fileURL3'];
+
+      const tableOrder = {
+        '0': ['ST_SSID', 'ST_Pass', 'ST_ip', 'ST_gw', 'ST_sn', 'ST_ns1', 'ST_ns2',
+              'AP_SSID', 'AP_Pass', 'AP_ip', 'AP_gw', 'AP_sn', 'allowAP',
+              'Auth_Name', 'Auth_Pass', 'hostName', 'wifiTimeoutSecs', 'usePing', 'useSecure'],
+        '1': ['fileURL2', 'fileURL3', 'alarmHour', 'useSnap', 'maxDomains', 'minMemory', 'maxDomLen',
+              'rebindOn', 'rebindOk', 'timezone', 'formatIfMountFailed',
+              'lampPin', 'lampType', 'lampActiveHi', 'lampLevel'],
+        '3': ['netMode', 'ethCS', 'ethInt', 'ethRst', 'ethSclk', 'ethMiso', 'ethMosi']
       };
 
-      let lastActionKey = null;
-      let actionFeedbackTimer = null;
+      // Section headers inserted above these keys in the Edit Config tables
+      const tableSections = {
+        ST_SSID: 'Wi-Fi network',
+        ST_ip: 'IP address & upstream DNS',
+        AP_SSID: 'Hotspot (fallback access point)',
+        Auth_Name: 'Web page access',
+        hostName: 'Connection',
+        fileURL2: 'Blocklist',
+        maxDomains: 'Memory',
+        rebindOn: 'DNS rebinding protection',
+        timezone: 'System',
+        lampPin: 'Status LED',
+        netMode: 'Network interface',
+        ethCS: 'Ethernet pins (W5500)'
+      };
+
+      function feedbackState(key, msg) {
+        // colour of an action result badge
+        const m = String(msg).toLowerCase();
+        if (key == 'wLoad' && / is in blocklist/.test(m)) return 'warn';
+        if (key == 'wLoad' && / not in blocklist/.test(m)) return 'ok';
+        if (/duplicate|in progress|stopped|no blocklist download|not in blocklist|try again/.test(m)) return 'warn';
+        if (/not |no domain|failed|too long|must |invalid|error/.test(m)) return 'err';
+        return 'ok';
+      }
+
+      function badgeText(key, msg) {
+        // short wording for the domain check result
+        const m = String(msg).match(/domain name (\S+) (is|not) in blocklist/i);
+        if (key == 'wLoad' && m) return (m[2].toUpperCase() == 'IS' ? 'Blocked: ' : 'Not blocked: ') + m[1];
+        return msg;
+      }
 
       function setActionFeedback(key, msg, state = '') {
-        if (!key) return;
-        const textEl = document.getElementById(key);
-        if (!textEl) return;
-        const cell = textEl.closest('td');
+        // result badge next to the buttons of a row, one per table cell with its own timer
+        const textEl = key ? document.getElementById(key) : null;
+        const cell = textEl ? textEl.closest('td') : null;
         if (!cell) return;
         let badge = cell.querySelector('.action-feedback');
         if (!badge) {
           badge = document.createElement('span');
-          badge.className = 'action-feedback';
           cell.appendChild(badge);
         }
         badge.className = 'action-feedback' + (state ? ' ' + state : '');
         badge.textContent = msg;
-        if (actionFeedbackTimer) clearTimeout(actionFeedbackTimer);
-        if (state) {
-          actionFeedbackTimer = setTimeout(() => {
-            if (badge && badge.parentNode) badge.remove();
-          }, 8000);
+        clearTimeout(badge._timer);
+        badge._timer = state ? setTimeout(() => { if (badge.parentNode) badge.remove(); }, 8000) : null;
+      }
+
+      let reloadWatchUntil = 0;
+      function onAlertMessage(msg) {
+        // called by showAlert(): a background reload reports its result as an alert
+        if (Date.now() < reloadWatchUntil && /blocklist|blocked domains|load failed/i.test(msg) && !/custom/i.test(msg)) {
+          setActionFeedback('zLoad', msg, feedbackState('zLoad', msg));
         }
       }
 
-      function onAlertMessage(msg) {
-        if (!lastActionKey) return;
-        const lower = msg.toLowerCase();
-        let state = 'ok';
-        if (lower.includes('not ') || lower.includes('no domain') || lower.includes('failed') || lower.includes('too long')) state = 'err';
-        else if (lower.includes('duplicate') || lower.includes('stopped') || lower.includes('in progress')) state = 'warn';
-        setActionFeedback(lastActionKey, msg, state);
+      function formatCounts() {
+        const a = Number(statusData.allowCnt) || 0;
+        const b = Number(statusData.blockCnt) || 0;
+        const ac = $('#allowCnt'), bc = $('#blockCnt'), pc = $('#blockPct');
+        if (ac) ac.textContent = a.toLocaleString();
+        if (bc) bc.textContent = b.toLocaleString();
+        if (pc) pc.textContent = (a + b) ? (b * 100 / (a + b)).toFixed(1) + '% of queries blocked' : '';
+      }
+
+      function showBlStatus(value) {
+        // colour the status line by its first word
+        const el = $('#blStatus');
+        if (!el) return;
+        const m = String(value).match(/[A-Za-z]+/);
+        const w = m ? m[0].toUpperCase() : '';
+        el.className = 'displayonly bl-status' + (w == 'BLOCKING' ? ' bl-on' : w == 'PAUSED' ? ' bl-paused' : w == 'OFF' ? ' bl-off' : '');
       }
 
       function processStatus(dest, key, value, fromUser = true) {
         // process change to status value
-        if (dest == ID) {
-          // operation based on ID
-          if (key == "wifi") getConfig("0");
-          else if (key == "hostName") {
-            document.title = value;
-            if (fromUser) sendControl(key, value);
+        if (dest != ID) return;
+        if (key == "wifi") getConfig("0");
+        else if (key == "settings") getConfig("01");
+        else if (key == "ethernet") getConfig("0123");
+        else if (key == "hostName") { if (fromUser) sendControl(key, value); }
+        else if (key == "clearLog") clearLog();
+        else if (key == "refreshLog") getLog();
+        else if (key == "showsys" || key == "dbgVerbose") {
+          if (fromUser) {
+            sendControl(key, value);
+            setTimeout(() => getLog(), 400);
           }
-          else if (key == "clearLog") clearLog();
-          else if (key == "refreshLog") getLog();
-          else if (key == "showsys" || key == "dbgVerbose") {
-            if (fromUser) {
-              sendControl(key, value);
-              setTimeout(() => getLog(), 400);
-            }
-            return;
-          }
-          else if (key == "reset") saveChanges();
-          else if (key == "refreshVal") refreshInterval = value * 1000; 
-          else if (key == "clockUTC") { appClock = value; checkTime(value); }
-          else if (key == "settings") getConfig("01");
-          else if (key == "ethernet") getConfig("0123");
-          else if (key == "fileURLn") return;
-          else if (/^pause\d+$/.test(key)) {
-            // local change: timed pause buttons -> /control?pauseMin=N
-            if (fromUser) { lastActionKey = key; setActionFeedback(key, key == 'pause0' ? 'Resuming...' : 'Pausing...'); sendPause(key.substring(5)); }
-            return;
-          }
-          else if (key == "xStop" || key == "zzCustom") {
-            if (fromUser) sendAction(key, value, 'Sending...');
-            return;
-          }
-          else if (key == "zLoad" || key == "uLoad" || key == "vLoad" || key == "wLoad") {
-            if (fromUser) getLoadURL(key);
-            return;
-          }
-          // remaining changes are passed thru to app
-          else if (fromUser) sendControl(key, value); 
         }
-        else if (dest == CLASS) {}
+        else if (key == "reset") {
+          if (fromUser && confirm('Reboot the device now?\n\nDNS stops for about 10 seconds while it restarts. Current settings are saved first.')) saveChanges();
+        }
+        else if (key == "deldata") {
+          if (fromUser && confirm('FACTORY RESET of /data\n\nDeletes ALL settings (including a static IP address), your custom domain list, the saved blocklist and the web files. The device then restarts and downloads the web files again.\n\nContinue?')) sendControl(key, value);
+        }
+        else if (key == "clear") {
+          if (fromUser && confirm('Clear NVS?\n\nDeletes the stored Wi-Fi, hotspot and web page passwords. The device keeps using them until it restarts, and a Save or Reboot from this page writes them back.\n\nContinue?')) sendControl(key, value);
+        }
+        else if (key == "refreshVal") refreshInterval = value * 1000;
+        else if (key == "clockUTC") { appClock = value; checkTime(value); }
+        else if (key == "blStatus") showBlStatus(value);
+        else if (key == "loadProg") {
+          // Stop is only useful while a download runs ("45.0%" or "1/2 45.0%")
+          const btn = $('#xStop');
+          if (btn) btn.disabled = !/%$/.test(String(value).trim());
+        }
+        else if (key == "allowCnt" || key == "blockCnt") formatCounts();
+        else if (key == "fileURLn") return;
+        else if (/^pause\d+$/.test(key)) {
+          // timed pause buttons -> /control?pauseMin=N
+          if (fromUser) sendPause(key.substring(5), key);
+        }
+        else if (key == "zzCustom") {
+          if (fromUser && confirm('Clear your custom domain list?\n\nDomains you blocked or unblocked yourself stay in effect until the next blocklist reload, then they are gone.')) sendAction(key, value, 'Clearing...');
+        }
+        else if (key == "xStop") {
+          if (fromUser) sendAction(key, value, 'Stopping...');
+        }
+        else if (key == "zLoad" || key == "uLoad" || key == "vLoad" || key == "wLoad") {
+          if (fromUser) getLoadURL(key);
+        }
+        // remaining changes are passed thru to app
+        else if (fromUser) sendControl(key, value);
       }
 
-      async function sendPause(minutes) {
+      async function sendPause(minutes, key) {
+        setActionFeedback(key, minutes == '0' ? 'Resuming...' : 'Pausing...');
         try {
           const response = await fetch('/control?pauseMin=' + encodeURIComponent(minutes));
           const reply = response.ok ? (await response.text()).trim() : '';
-          if (reply) showAlert(reply);
-          else setActionFeedback(lastActionKey, 'Request failed (' + response.status + ')', 'err');
-          getConfig('012');
+          if (reply) {
+            showAlert(reply);
+            setActionFeedback(key, reply, feedbackState(key, reply));
+          } else setActionFeedback(key, 'Request failed (' + response.status + ')', 'err');
         } catch (err) {
-          setActionFeedback(lastActionKey, 'Connection error', 'err');
+          setActionFeedback(key, 'Connection error', 'err');
         }
+        getConfig('012');
       }
 
       async function sendAction(key, value, pendingMsg) {
-        lastActionKey = key;
         setActionFeedback(key, pendingMsg);
+        if (key == 'zLoad') reloadWatchUntil = Date.now() + 120000;
         try {
           const encodedValue = encodeURIComponent(value).replace(/#/g, '%23');
           const response = await fetch(encodeURI('/control?' + key + '=') + encodedValue);
           if (response.ok) {
             const reply = (await response.text()).trim();
-            if (reply) showAlert(reply);
+            if (reply) {
+              showAlert(reply);
+              setActionFeedback(key, badgeText(key, reply), feedbackState(key, reply));
+            } else setActionFeedback(key, 'Done', 'ok');
           } else {
             setActionFeedback(key, 'Request failed (' + response.status + ')', 'err');
           }
         } catch (err) {
           setActionFeedback(key, 'Connection error', 'err');
         }
+        setTimeout(() => { getConfig('012'); loadRecent(true); }, 600);
       }
-      
+
+      function normaliseDomain(v) {
+        // accept pasted URLs: keep only the host name
+        return String(v).trim().toLowerCase()
+          .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')  // scheme
+          .replace(/^[^@\/]*@/, '')                 // user info
+          .replace(/[\/?#].*$/, '')                 // path, query, fragment
+          .replace(/:\d+$/, '')                     // port
+          .replace(/\.+$/, '');                     // trailing dot
+      }
+
       function getLoadURL(key) {
-        const inputVal = $('#fileURLn').value.trim();
+        const field = $('#fileURLn');
+        const inputVal = field.value.trim();
         if (key === 'zLoad') {
-          // Only treat input as a new blocklist URL if it starts with http:// or https://
+          // Only treat input as a new blocklist URL if it starts with https://
           // so a leftover domain name (e.g. "example.com") does not overwrite fileURLc.
-          const isUrl = /^https?:\/\//i.test(inputVal);
+          if (/^http:\/\//i.test(inputVal)) {
+            setActionFeedback(key, 'Blocklist URLs must start with https://', 'err');
+            return;
+          }
+          const isUrl = /^https:\/\//i.test(inputVal);
           sendAction(key, isUrl ? inputVal : $('#fileURLc').value, 'Reloading...');
         } else {
-          sendAction(key, inputVal, 'Checking...');
+          const domain = normaliseDomain(inputVal);
+          if (!domain) {
+            setActionFeedback(key, 'Enter a domain name first', 'warn');
+            return;
+          }
+          if (domain !== inputVal) field.value = domain;
+          sendAction(key, domain, key == 'uLoad' ? 'Blocking...' : key == 'vLoad' ? 'Unblocking...' : 'Checking...');
         }
       }
-      
+
+      let recentTick = 0;
+      async function loadRecent(force = false) {
+        // recently blocked names, only while the main tab is on screen (every 2nd poll, ~10 s)
+        const main = $('#AdBlocker');
+        if (document.hidden || !main || main.style.display == 'none') return;
+        if (!force && (recentTick++ % 2)) return;
+        try {
+          const response = await fetch('/control?recent=1');
+          if (response.ok) renderRecent(await response.text());
+        } catch (err) {}
+      }
+
+      function renderRecent(text) {
+        // lines "HH:MM:SS domain", newest first; names come from DNS clients so only textContent is used
+        const list = $('#recentList');
+        if (!list) return;
+        const lines = String(text).split('\n').map(l => l.trim()).filter(Boolean).slice(0, 10);
+        list.replaceChildren();
+        if (!lines.length) {
+          const li = document.createElement('li');
+          li.className = 'empty';
+          li.textContent = 'Nothing blocked yet';
+          list.appendChild(li);
+          return;
+        }
+        lines.forEach(line => {
+          const m = line.match(/^(\d{1,2}:\d{2}(?::\d{2})?)\s+(.+)$/);
+          const li = document.createElement('li');
+          li.tabIndex = 0;
+          li.title = 'Put this name in the domain field';
+          const t = document.createElement('span');
+          t.className = 'rtime';
+          t.textContent = m ? m[1] : '';
+          const d = document.createElement('span');
+          d.textContent = m ? m[2] : line;
+          li.append(t, d);
+          const pick = () => {
+            const field = $('#fileURLn');
+            field.value = d.textContent;
+            field.scrollIntoView({behavior: 'smooth', block: 'center'});
+          };
+          li.addEventListener('click', pick);
+          li.addEventListener('keydown', ev => { if (ev.key == 'Enter') pick(); });
+          list.appendChild(li);
+        });
+      }
 
       function closedTab(isClosed) {}
 
       function configStatus(refresh) {
-        if (refresh) getConfig('012');
+        // periodic refresh of the main tab values, skipped while the page is hidden
+        if (refresh && !document.hidden) {
+          getConfig('012');
+          loadRecent();
+        }
       }
 
       /**************************************************/
-      
+
       // common script config
       const doCustomInit = false;
       const doInitWebSocket = false; // Disabled: all AdBlocker UI controls, stats, and logs use plain HTTP (/control, /status)
@@ -991,8 +1275,24 @@
 
       window.addEventListener('load', function() {
         isBuilt = true; // AdBlocker tab markup is static in HTML; only update values in-place
-        initialise();
+        // show which device this is (Ethernet blocker vs Wi-Fi test board)
+        document.title = location.hostname + ' · AdBlocker';
+        $('#devHost').textContent = location.hostname;
+        $('#fileURLn').addEventListener('keydown', ev => {
+          if (ev.key != 'Enter') return;
+          ev.preventDefault();
+          // Enter checks a domain; a pasted list URL needs the Reload button
+          if (/^https?:\/\/[^\/]+\/./i.test(ev.target.value.trim())) setActionFeedback('zLoad', 'Press Reload blocklist to use this URL', 'warn');
+          else getLoadURL('wLoad');
+        });
+        // open a tab named in the link (e.g. /#ShowLog from the OTA page) once listeners are set
+        const openStartTab = () => {
+          const b = location.hash ? document.querySelector('.tablinks[name="' + CSS.escape(location.hash.slice(1)) + '"]') : null;
+          if (b) b.click();
+        };
+        Promise.resolve(initialise()).finally(openStartTab);
         getConfig('012');
+        loadRecent(true);
       });
 
     </script>

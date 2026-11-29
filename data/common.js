@@ -6,6 +6,15 @@
 
         'use strict'
 
+        // local change: every request carries a header that a cross-site page cannot add without a
+        // CORS preflight (which the device refuses), so the device can reject CSRF requests
+        const nativeFetch = window.fetch.bind(window);
+        window.fetch = (url, opts = {}) => {
+          opts.headers = new Headers(opts.headers || {});
+          opts.headers.set('X-AdBlocker', '1');
+          return nativeFetch(url, opts);
+        };
+
         const isSecure = window.location.protocol == 'https:' ? true : false;
         const defaultPort = window.location.protocol == 'https:' ? 443 : 80;
         const webPort = !window.location.port ? defaultPort : window.location.port;
@@ -204,7 +213,7 @@
             eventSource.onerror = (err) => {
               if (eventSource && eventSource.readyState === EventSource.CLOSED) {
                 console.warn("SSE connection closed, reconnecting...");
-                setTimeout(startEventSource, 5000);
+                setTimeout(() => { if (!document.hidden) startEventSource(); }, 5000); // reopened on visible
               }
             };
           }
@@ -242,7 +251,7 @@
         function rangeSlider(el, isPos = true, statusVal = null) {
           // update range slider marker position and value 
           const rangeVal = el.parentElement.children.rangeVal;
-          if (statusVal != null) rangeVal.innerHTML = statusVal;
+          if (statusVal != null) rangeVal.textContent = statusVal;
           const currVal = isPos ? parseFloat(el.value) : parseFloat(rangeVal.innerHTML);
           const minval = parseFloat(el.min);
           const maxval = parseFloat(el.max);
@@ -328,7 +337,8 @@
         function refreshStatus() {
           // refresh status at required interval
           refreshTimer = setInterval(function() {
-            doLoadStatus ? loadStatus("?q") : configStatus(true); 
+            if (document.hidden) return; // local change: no polling while the page is not visible
+            doLoadStatus ? loadStatus("?q") : configStatus(true);
           }, refreshInterval);
         }
 
@@ -339,7 +349,7 @@
             if (el) {
               const nodeName = el.nodeName;
               if (nodeName === 'text') el.textContent = value; // svg button
-              else if (nodeName === 'DIV' && el.classList.contains('displayonly')) el.innerHTML = value; // display text
+              else if (nodeName === 'DIV' && el.classList.contains('displayonly')) el.textContent = value; // display text
               else if (nodeName === 'INPUT' && !el.classList.contains('nochange')) {
                 // input fields
                 if (el.type === 'checkbox') el.checked = !!Number(value);
@@ -347,7 +357,7 @@
                 else if (el.type === 'option') el.selected = true;
                 else el.value = value;
               }
-              else if (nodeName === 'TD') el.innerHTML = value; // table data
+              else if (nodeName === 'TD') el.textContent = value; // table data
               else if (nodeName === 'SELECT' && !el.classList.contains('nochange')) el.value = value;
             } else {
                // Fallback for radio buttons which use name instead of id
@@ -500,6 +510,12 @@
           return (typeof variable === 'undefined' || variable === null ) ? false : true;
         }
 
+        function escapeHtml(text) {
+          // local change: device data (log lines, config values) may contain attacker supplied text
+          return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
         let alertTimer = null;
         function showAlert(value) {
           // Strip "[timestamp ALERT @ file:line] " prefix if present from SSE log line
@@ -546,30 +562,28 @@
           }
         }
 
+        const MAX_LOG_LINES = 500; // local change: bound the log viewer
+        let logGeneration = 0;
+
         async function getLog() {
-          // request display of stored log file
+          // request display of stored log file, rendered in one go
+          // local change: a newer request (Refresh, System, tab switch) supersedes an older one
+          const gen = ++logGeneration;
           const log = $('#appLog');
-          log.innerHTML = "";
           const requestURL = logType == 0 ? '/control?displayLog=1' : '/web?log.txt';
-          const response = await fetch(encodeURI(requestURL));
-          if (response.ok) {
-            const logData = await response.text();
-            let start = 0;
-            const loadNextLine = () => {
-              const index = logData.indexOf("\n", start);
-              if (index !== -1) {
-                log.innerHTML += colorise(logData.substring(start, index)) + '<br>';
-                start = index + 1;
-                // auto scroll log as loaded
-                const bottom = 2 * baseFontSize;// 2 lines
-                const pos = Math.abs(log.scrollHeight - log.clientHeight - log.scrollTop);
-                if (pos < bottom) log.scrollTop = log.scrollHeight;
-                // stop browser hanging while log is loaded
-                setTimeout(loadNextLine, 1); 
-              } 
-            };
-            loadNextLine(); 
-          } else showAlert("getLog - " + response.status + ": " + response.statusText); 
+          try {
+            const response = await fetch(encodeURI(requestURL));
+            if (gen !== logGeneration) return;
+            if (response.ok) {
+              const logData = await response.text();
+              if (gen !== logGeneration) return;
+              const lines = logData.split("\n").filter(line => line.length);
+              log.innerHTML = lines.slice(-MAX_LOG_LINES).map(line => '<div>' + colorise(line) + '</div>').join('');
+              log.scrollTop = log.scrollHeight;
+            } else showAlert("getLog - " + response.status + ": " + response.statusText);
+          } catch (err) {
+            if (gen === logGeneration) showAlert("getLog - " + err.message);
+          }
         }
 
         function checkTime(value) {
@@ -667,19 +681,28 @@
           document.addEventListener('visibilitychange', function () {
             if (document.visibilityState === 'hidden') {
               // User has switched tabs or minimized the window
+              pageVisible = false;
               wsServers.forEach((element, index) => {
-                if (wsServers[index] != null) {
+                if (wsServers[index] != null && wsSkt[index]) {
                   sendWsMsg('K', index);
-                  wsSkt[index].close;
+                  wsSkt[index].close();
                 }
               });
+              // local change: free the device's single SSE socket while nobody is looking
+              if (eventSource) {
+                eventSource.close();
+                eventSource = null;
+              }
               closedTab(true); // app specific
             } else {
               // page visible, reopen websocket(s)
+              pageVisible = true;
               wsServers.forEach((element, index) => {
-                pageVisible = true;
                 if (wsServers[index] && !wsSkt[index]) initWebSocket(index);
               });
+              // local change: reopen the live log and refresh once
+              if (doInitSSE && !eventSource) startEventSource();
+              if (!doLoadStatus) configStatus(true);
             }
           });
 
@@ -706,26 +729,32 @@
           // add timestamp to received text if generated by browser
           let logText = fromUser ? "[" + date.toLocaleTimeString() + " Web] " : "";
           logText += reqStr;
-          // append to log display 
+          // append to log display as its own element, keep the last MAX_LOG_LINES lines
           const log = $('#appLog');
-          log.innerHTML += colorise(logText) + '<br>';
+          if (!log) return;
           // auto scroll new entry unless scroll bar is not at bottom
           const bottom = 2 * baseFontSize;// 2 lines
-          const pos = Math.abs(log.scrollHeight - log.clientHeight - log.scrollTop);
-          if (pos < bottom) log.scrollTop = log.scrollHeight;
+          const atBottom = Math.abs(log.scrollHeight - log.clientHeight - log.scrollTop) < bottom;
+          const lineEl = document.createElement('div');
+          lineEl.innerHTML = colorise(logText);
+          log.appendChild(lineEl);
+          while (log.childElementCount > MAX_LOG_LINES) log.removeChild(log.firstElementChild);
+          if (atBottom) log.scrollTop = log.scrollHeight;
         }
 
         function colorise(line) {
           // color message according to its type
+          // local change: escape first, log lines can contain DNS names or URLs chosen by others
+          const text = escapeHtml(line);
           let colorVar = "";
           if (line.substring(0, 25).includes("WARN")) colorVar = "warnColor";
           else if (line.substring(0, 25).includes("ERROR")) colorVar = "errColor";
           else if (line.substring(0, 25).includes("DEBUG")) colorVar = "dbgColor";
           //else if (line.substring(0, 25).includes("CHECK")) colorVar = "chkColor";
           if (colorVar.length > 0) {
-            const color = root.getPropertyValue('--' + colorVar);
-            return "<b><font color=" + color + ">" + line + "</font></b>";
-          } else return line;
+            const color = root.getPropertyValue('--' + colorVar).trim();
+            return '<b style="color:' + color + '">' + text + '</b>';
+          } else return text;
         }
 
         function sendWsUpdates(doAction) {    
@@ -742,8 +771,12 @@
           // send only  
           if (value != null) {
             const encodedValue = encodeURIComponent(value).replace(/#/g, '%23');
-            const response = await fetch(encodeURI("/control?" + key + "=") + encodedValue);
-            if (!response.ok) alert("sendControl - " + response.status + ": " + response.statusText);
+            try {
+              const response = await fetch(encodeURI("/control?" + key + "=") + encodedValue);
+              if (!response.ok) showAlert("Setting " + key + " not applied - " + response.status + ": " + response.statusText);
+            } catch (err) {
+              if (key != 'reset') showAlert("Setting " + key + " not sent - device not reachable");
+            }
           }
         }
         
@@ -767,125 +800,130 @@
 
         async function getConfig(cfgGroup) {
           // request config json for selected group
-          const response = await fetch('/status?123456789' + cfgGroup);
-          if (response.ok) {
-            const configData = await response.json();
-            if (isDefined($('.config-group#Main'+cfgGroup)) && isBuilt) {
-              // apply to existing Main tab table
-              updateData = configData;
-              updateStatus(); 
+          // local change: no alert() popups from the 5 s poll; an unreachable device just retries
+          let configData;
+          try {
+            const response = await fetch('/status?123456789' + cfgGroup);
+            if (!response.ok) {
+              showAlert("getConfig - " + response.status + ": " + response.statusText);
+              return;
             }
-            else buildTable(configData, cfgGroup); // format received json into html table with data
-          } else alert("getConfig - " + response.status + ": " + response.statusText); 
+            configData = await response.json();
+          } catch (err) {
+            return;
+          }
+          if (isDefined($('.config-group#Main'+cfgGroup)) && isBuilt) {
+            // apply to existing Main tab table
+            updateData = configData;
+            updateStatus();
+          }
+          else buildTable(configData, cfgGroup); // format received json into html table with data
         }
 
         function buildTable(configData, cfgGroup) {
           // dynamically build table of editable settings
+          // local change: values are escaped (they may contain text chosen by others), optional
+          // app specific display order (tableOrder) and section headers (tableSections)
           isBuilt = true; // Main tab only built once as content refreshed
           const divShowData = isDefined($('.config-group#Main'+cfgGroup)) ? $('.config-group#Main'+cfgGroup) : $('.config-group#Cfg');
           divShowData.innerHTML = "";
-          if (cfgGroupNow == cfgGroup) cfgGroupNow = -1; // toggle off existing config table
-          else { 
-            // setup different config table
-            cfgGroupNow = cfgGroup;
-            const table = document.createElement("table");
-            let tr;
+          if (cfgGroupNow == cfgGroup) {
+            cfgGroupNow = -1; // toggle off existing config table
+            return;
+          }
+          // setup different config table
+          cfgGroupNow = cfgGroup;
+          // json holds a key:value, labkey:label, typkey:type triple per setting
+          const entries = Object.entries(configData).filter(([key]) => key != "cfgGroup");
+          const items = [];
+          for (let i = 0; i + 2 < entries.length; i += 3) {
+            items.push({key: entries[i][0], val: String(entries[i][1]), label: String(entries[i + 1][1]),
+              type: String(entries[i + 2][1]), pos: i});
+          }
+          const order = (typeof tableOrder !== 'undefined' && tableOrder[configData.cfgGroup]) ? tableOrder[configData.cfgGroup] : [];
+          const rank = item => { const r = order.indexOf(item.key); return r < 0 ? order.length + item.pos : r; };
+          items.sort((a, b) => rank(a) - rank(b));
+          const sections = (typeof tableSections !== 'undefined') ? tableSections : {};
+          const table = document.createElement("table");
+          items.forEach(item => {
+            // insert optional section header row before this key
+            if (sections[item.key]) {
+              const secRow = table.insertRow(-1);
+              secRow.className = 'section-header';
+              const secCell = secRow.insertCell(-1);
+              secCell.colSpan = 2;
+              secCell.textContent = sections[item.key];
+            }
+            if (typeof stackedKeys !== 'undefined' && stackedKeys.includes(item.key)) {
+              // app specific: label row + full width field row (long values such as URLs)
+              const lr = table.insertRow(-1);
+              lr.className = 'stack-label';
+              const lc = lr.insertCell(-1);
+              lc.colSpan = 2;
+              lc.textContent = item.label;
+              const ir = table.insertRow(-1);
+              ir.className = 'stack-input';
+              const ic = ir.insertCell(-1);
+              ic.colSpan = 2;
+              ic.innerHTML = configInputHtml(item.key, item.val, item.type);
+              return;
+            }
+            const tr = table.insertRow(-1);
+            tr.insertCell(-1).textContent = item.label; // label for setting
+            tr.insertCell(-1).innerHTML = configInputHtml(item.key, item.val, item.type);
+          });
+          // add the newly created table at placeholder
+          divShowData.appendChild(table);
+        }
 
-            // add each setting as a row containing setting label and setting value
-            let nextPair = 3;
-            let saveKey, saveVal;
-            const sections = (typeof tableSections !== 'undefined') ? tableSections : {};
-            Object.entries(configData).forEach(([key, value]) => {
-              if (key != "cfgGroup") { // skip over this entry 
-                if (nextPair == 3) {
-                  // insert optional section header row before this key
-                  if (sections[key]) {
-                    const secRow = table.insertRow(-1);
-                    secRow.className = 'section-header';
-                    const secCell = secRow.insertCell(-1);
-                    secCell.colSpan = 2;
-                    secCell.textContent = sections[key];
-                  }
-                  // new row
-                  tr = table.insertRow(-1);
-                  nextPair = 0;
-                }
-                if (nextPair == 0) {
-                  // save key and value
-                  saveKey = key;
-                  saveVal = value;
-                  nextPair = 1;
-                } else if (nextPair == 1) {
-                  // insert label for setting
-                  tr.insertCell(-1).innerHTML = value; 
-                  nextPair = 2;
-                } else {
-                  // get input field type and build html
-                  let inputHtml;
-                  let valCntr = 0;
-                  switch (value.charAt(0)) {
-                    case 'A': // action button
-                      inputHtml = '<svg class="svgCols nochange"><rect class="buttonRect" tabindex="0"/><text id="' + saveKey + '" class="midText" text-anchor="middle" dominant-baseline="middle">' + saveVal + '</text></svg>';
-                    break;
-                    case 'B': // B:lab1:lab2:etc
-                      // radio button group
-                      valCntr = 0;
-                      inputHtml = '';
-                      value.substring(2).split(":").forEach(opt => {
-                        inputHtml += opt + '<input type="radio" class="configItem" name="' + saveKey + '" value="' + valCntr +
-                          (saveVal == valCntr ? '" checked>' : '">');
-                        valCntr++;
-                      });
-                    break;
-                    case 'C':
-                      // format checkbox as slider
-                      inputHtml = '<div class="switch"><input type="checkbox" class="configItem" id="' + saveKey;
-                      inputHtml += '" value="'+ saveVal +'"' + (saveVal == 1 ? ' checked' : '') + '>';
-                      inputHtml += '<label class="slider" for="' + saveKey + '"></label></div>';
-                    break;
-                    case 'D': // display only
-                      inputHtml = '<input type="text" class="configItem readonly-field" id="' + saveKey + '" value="'+ saveVal +'" readonly>';
-                    break;
-                    case 'L': // binary string input
-                      inputHtml = `<input type="text" oninput="this.value = this.value.replace(/[^01]/g, '')" placeholder="0101..." class="configItem" id="` + saveKey + `" value="`+ saveVal +`" >`;
-                    break;
-                    case 'N': // number input
-                      inputHtml = '<input type="number" class="configItem" id="' + saveKey + '" value="'+ saveVal +'" >';
-                    break;
-                    case 'R': // R:min:max:step
-                      // format number as range slider 
-                      const range = value.substring(2).split(":");
-                      inputHtml = '<div class="input-group">';
-                      inputHtml += '<input type="range" class="configItem" id="' + saveKey + '" min="' + range[0] + '" max="' + range[1];
-                      inputHtml += '" step="' + range[2] + '" value="' + saveVal + '"><div name="rangeVal">' + saveVal + '</div></div>';
-                    break;
-                    case 'S': 
-                      // drop down select
-                      valCntr = 0;
-                      inputHtml = '<select id="' + saveKey + '" class="selectField">';
-                      value.substring(2).split(":").forEach(opt => {
-                        inputHtml += '<option value="' + valCntr + '" ' + (saveVal == valCntr ? 'selected="selected"' : '') + '>' + opt + '</option>';
-                        valCntr++;
-                      });
-                      inputHtml += '</select>';
-                    break;
-                    case 'T': // text input
-                      inputHtml = '<input type="text" class="configItem" id="' + saveKey + '" value="'+ saveVal +'" >';
-                    break;
-                    case 'X': // text input field not updated by app
-                      inputHtml = '<input type="text" class="configItem nochange" id="' + saveKey + '" value="'+ saveVal +'" >';
-                    break;
-                    default:
-                      alert("Unhandled config input type " + value);
-                    break;
-                  }
-                  tr.insertCell(-1).innerHTML = inputHtml;
-                  nextPair = 3;
-                }
-              }
-            })
-            // add the newly created table at placeholder
-            divShowData.appendChild(table);
+        function configInputHtml(key, val, type) {
+          // get input field type and build html, every interpolated value is escaped
+          const k = escapeHtml(key);
+          const v = escapeHtml(val);
+          let html = '';
+          let valCntr = 0;
+          switch (type.charAt(0)) {
+            case 'A': // action button
+              return '<svg class="svgCols nochange"><rect class="buttonRect" tabindex="0"/><text id="' + k + '" class="midText" text-anchor="middle" dominant-baseline="middle">' + v + '</text></svg>';
+            case 'B': // B:lab1:lab2:etc
+              // radio button group
+              type.substring(2).split(":").forEach(opt => {
+                html += escapeHtml(opt) + '<input type="radio" class="configItem" name="' + k + '" value="' + valCntr +
+                  (val == valCntr ? '" checked>' : '">');
+                valCntr++;
+              });
+              return html;
+            case 'C':
+              // format checkbox as slider
+              return '<div class="switch"><input type="checkbox" class="configItem" id="' + k + '" value="' + v + '"' + (val == 1 ? ' checked' : '') + '>'
+                + '<label class="slider" for="' + k + '"></label></div>';
+            case 'D': // display only
+              return '<input type="text" class="configItem readonly-field" id="' + k + '" value="' + v + '" readonly>';
+            case 'L': // binary string input
+              return `<input type="text" oninput="this.value = this.value.replace(/[^01]/g, '')" placeholder="0101..." class="configItem" id="` + k + `" value="` + v + `" >`;
+            case 'N': // number input
+              return '<input type="number" class="configItem" id="' + k + '" value="' + v + '" >';
+            case 'R': { // R:min:max:step
+              // format number as range slider 
+              const range = type.substring(2).split(":").map(escapeHtml);
+              return '<div class="input-group"><input type="range" class="configItem" id="' + k + '" min="' + range[0] + '" max="' + range[1]
+                + '" step="' + range[2] + '" value="' + v + '"><div name="rangeVal">' + v + '</div></div>';
+            }
+            case 'S': 
+              // drop down select
+              html = '<select id="' + k + '" class="selectField">';
+              type.substring(2).split(":").forEach(opt => {
+                html += '<option value="' + valCntr + '" ' + (val == valCntr ? 'selected="selected"' : '') + '>' + escapeHtml(opt) + '</option>';
+                valCntr++;
+              });
+              return html + '</select>';
+            case 'T': // text input
+              return '<input type="text" class="configItem" id="' + k + '" value="' + v + '" autocomplete="off" autocapitalize="off" spellcheck="false">';
+            case 'X': // text input field not updated by app
+              return '<input type="text" class="configItem nochange" id="' + k + '" value="' + v + '" >';
+            default:
+              showAlert("Unhandled config input type " + type);
+              return '';
           }
         }
 

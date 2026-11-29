@@ -91,12 +91,11 @@ static bool wgetFile(const char* filePath) {
   // download required data file from github repository and store
   bool res = false;
   if (!STORAGE.exists(filePath)) {
-    bool isSecure = false;
+    // local change: HTTPS only - a plain HTTP fallback let a MITM plant the web UI's JavaScript
+    bool isSecure = true;
     NetworkClientSecure sclient;
     NetworkClient pclient;
-    if (remoteServerConnect(sclient, GITHUB_HOST, HTTPS_PORT, SETASSIST)) isSecure = true;
-    else if (remoteServerConnect(pclient, GITHUB_HOST, HTTP_PORT, SETASSIST)) isSecure = false;
-    else return false; // failed to make connection
+    if (!remoteServerConnect(sclient, GITHUB_HOST, HTTPS_PORT, SETASSIST)) return false; // failed to make connection
 
     char downloadURL[150];
     snprintf(downloadURL, 150, "%s%s", GITHUB_PATH, filePath);
@@ -136,17 +135,26 @@ static bool wgetFile(const char* filePath) {
   return res;
 }
 
+static uint32_t lastDataFileTry = 0;
+
 static void checkDataFilesTask(void* parameter) {
   // try and get get each remote file in turn
-  wgetFile(COMMON_JS_PATH); 
+  bool ok = wgetFile(COMMON_JS_PATH);
   delay(100);
-  wgetFile(INDEX_PAGE_PATH);
+  ok = wgetFile(INDEX_PAGE_PATH) && ok;
   delay(100);
-  appDataFiles(); 
+  appDataFiles();
   if (abandonDL) {
     snprintf(startupFailure, SF_LEN, STARTUP_FAIL "Insufficient memory to download /data folder files, OTA files from local folder");
     LOG_WRN("%s", startupFailure);
-  } else doRestart("Restart after web file download");
+  } else if (ok) doRestart("Restart after web file download");
+  else {
+    // local change: no restart loop while GitHub/internet is unreachable; DNS keeps running, retry later
+    LOG_WRN("Web file download failed, retry in 5 min");
+    lastDataFileTry = millis();
+    dataFilesChecked = true; // let startup continue without the web UI files
+  }
+  checkDataHandle = NULL;
   vTaskDelete(NULL);
 }
 
@@ -163,6 +171,9 @@ static bool checkFilePresent(const char* filePath) {
 
 void checkDataFiles() {
   // check if required files have been downloaded
+  // local change: called on every status check; after a failed download retry every 5 min
+  if (dataFilesChecked && !lastDataFileTry) return;
+  if (lastDataFileTry && millis() - lastDataFileTry < 5 * 60 * 1000) return;
   if (abandonDL) dataFilesChecked = true;
   else {
     bool res = true;
@@ -191,9 +202,10 @@ const char* setupPage_html = R"~(
 <head>
 <meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Application setup</title>
 <style>
-  body{background-color:#e0f7fa;font-family:Arial,sans-serif}
+  body{background-color:#f1f5f9;color:#1e293b;font-family:-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
   .dropdown{position:relative;display:inline-block;width:calc(100%)}
   .dropdown-content{display:none;position:absolute;background-color:#fff;width:100%;box-shadow:0 8px 16px 0 rgba(0,0,0,0.2);z-index:1;overflow:hidden;white-space:nowrap}
   .dropdown-content div,.dropdown-content button{color:black;padding:12px 16px;text-decoration:none;display:flex;justify-content:space-between;align-items:center;width:100%;border:0;background:0;cursor:pointer}
@@ -204,12 +216,14 @@ const char* setupPage_html = R"~(
   .encryption-icon{position:absolute;right:32px;font-size:1em}
   .input{width:calc(100% - 32px);padding:12px 16px;border:1px solid #ccc;border-radius:4px;box-sizing:border-box;display:inline-block}
   .center-button{display:flex;justify-content:center}
-  .styled-button{background-color:#007bff;color:white;border:0;padding:10px 20px;text-align:center;text-decoration:none;display:inline-block;font-size:16px;margin:4px 2px;cursor:pointer;border-radius:4px}
-  .styled-button:hover{background-color:#0056b3}
+  .styled-button{background-color:#2563eb;font-weight:600;color:white;border:0;padding:10px 20px;text-align:center;text-decoration:none;display:inline-block;font-size:16px;margin:4px 2px;cursor:pointer;border-radius:4px}
+  .styled-button:hover{background-color:#1d4ed8}
+  @media (prefers-color-scheme:dark){body{background-color:#0f172a;color:#e2e8f0}.input{background:#1e293b;color:#e2e8f0;border-color:#475569}.dropdown-content{background-color:#1e293b}.dropdown-content div,.dropdown-content button{color:#e2e8f0}.dropdown-content div:hover,.dropdown-content button:hover{background-color:#334155}}
 </style>
 </head>
 <script>
 let ssidList=[];
+const H={headers:{'X-AdBlocker':'1'}}; // local change: device rejects requests without it (CSRF guard)
 
 function fetchSSIDs(){
   const ssidSelect=document.getElementById('ST_SSID');
@@ -217,7 +231,7 @@ function fetchSSIDs(){
   const scanButton=document.getElementById('scan-button');
   if(scanButton){scanButton.textContent='Scanning...';scanButton.disabled=true;}
 
-  fetch('/wifi').then(response=>response.json()).then(data=>{
+  fetch('/wifi',H).then(response=>response.json()).then(data=>{
     ssidList=data.networks;
     updateDropdown();
     ssidSelect.placeholder='Select SSID from dropdown';
@@ -250,13 +264,19 @@ function updateDropdown(){
     else{signalStrength=0;}
     const div=document.createElement('div');
     const encryptionStatus=network.encryption==='Open'?'🔓':'🔒';
-    div.innerHTML=`<span>${network.ssid}</span><div class="network-details"><span class="encryption-icon">${encryptionStatus}</span><span class="signal-icon"style="background-position: -${signalStrength * 16}px 0;"alt="Signal Strength"></span></div>`;div.onclick=()=>{document.getElementById('ST_SSID').value=network.ssid;dropdownContent.style.display='none';};
+    // local change: SSIDs are chosen by neighbours, insert as text only
+    const name=document.createElement('span');name.textContent=network.ssid;
+    const details=document.createElement('div');details.className='network-details';
+    const enc=document.createElement('span');enc.className='encryption-icon';enc.textContent=encryptionStatus;
+    const sig=document.createElement('span');sig.className='signal-icon';sig.style.backgroundPosition=`-${signalStrength*16}px 0`;sig.title='Signal strength';
+    details.append(enc,sig);div.append(name,details);
+    div.onclick=()=>{document.getElementById('ST_SSID').value=network.ssid;dropdownContent.style.display='none';};
     dropdownContent.appendChild(div);
   });
   const scanButton=document.createElement('button');
   scanButton.id='scan-button';
   scanButton.textContent='Scan';
-  canButton.classList.add('center-button');
+  scanButton.classList.add('center-button');
   scanButton.onclick=fetchSSIDs;
   dropdownContent.appendChild(scanButton);
 }
@@ -274,12 +294,13 @@ function hideDropdown(event){
 
 function Config(){
   if(!window.confirm('This will reboot the device to activate new settings.'))return false;
-  fetch('/control?ST_SSID='+encodeURI(document.getElementById('ST_SSID').value)).then(r=>{
+  // local change: encodeURIComponent so passwords with # + % & survive
+  fetch('/control?ST_SSID='+encodeURIComponent(document.getElementById('ST_SSID').value),H).then(r=>{
     console.log(r);
-    return fetch('/control?ST_Pass='+encodeURI(document.getElementById('ST_Pass').value))}).then(r=>{console.log(r);
-    return fetch('/control?save=1')}).then(r=>{console.log(r);
-    return fetch('/control?reset=1')}).then(r=>{console.log(r);
-  });
+    return fetch('/control?ST_Pass='+encodeURIComponent(document.getElementById('ST_Pass').value),H)}).then(r=>{console.log(r);
+    return fetch('/control?save=1',H)}).then(r=>{console.log(r);
+    return fetch('/control?reset=1',H)}).then(r=>{console.log(r);
+  }).catch(e=>console.log(e));
   return false;
 }
 
@@ -334,74 +355,102 @@ const char* otaPage_html = R"~(
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="light dark">
     <title>ESP32 AdBlocker - OTA Upload</title>
     <link rel="icon" href='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y="80" font-size="80">⛔</text></svg>'>
     <style>
-      * { box-sizing: border-box; }
-      html, body {
-        min-height: 100%;
-        margin: 0;
-        padding: 0;
+      /* local change: same palette, header and card style as the main pages (light + dark) */
+      :root {
+        --buttonReady: #2563eb;
+        --buttonHover: #1d4ed8;
+        --buttonText: #ffffff;
+        --menuBackground: #ffffff;
+        --pageText: #1e293b;
+        --mutedText: #64748b;
+        --itemBorder: #e2e8f0;
+        --pageBackground: #f1f5f9;
+        --headerBar: #0f172a;
+        --headingText: #0f172a;
+        --dropBg: #f8fafc;
+        --dropHover: #eff6ff;
+        --dropBorder: #cbd5e1;
+        --okText: #166534;
+        --errText: #991b1b;
       }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --menuBackground: #1e293b;
+          --pageText: #e2e8f0;
+          --mutedText: #94a3b8;
+          --itemBorder: #334155;
+          --pageBackground: #0f172a;
+          --headerBar: #020617;
+          --headingText: #f1f5f9;
+          --dropBg: #172033;
+          --dropHover: #1e3a8a;
+          --dropBorder: #475569;
+          --okText: #bbf7d0;
+          --errText: #fecaca;
+        }
+      }
+      * { box-sizing: border-box; }
+      html, body { min-height: 100%; margin: 0; padding: 0; }
       body {
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-        background: #f1f5f9;
-        color: #1e293b;
+        background: var(--pageBackground);
+        color: var(--pageText);
         font-size: 0.95rem;
         line-height: 1.5;
       }
-      .topbar {
+      .tab {
+        position: sticky;
+        top: 0;
+        z-index: 50;
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
-        justify-content: space-between;
-        padding: 0.65rem 1.25rem;
-        background: #0f172a;
+        gap: 0.35rem;
+        padding: 0.65rem max(1.25rem, calc((100% - 820px) / 2 + 1rem));
+        background: var(--headerBar);
         box-shadow: 0 2px 8px rgba(15, 23, 42, 0.15);
       }
       .brand {
         color: #f8fafc;
         font-weight: 700;
         font-size: 1.05rem;
+        margin-right: auto;
+        padding-right: 1rem;
         letter-spacing: -0.01em;
+        white-space: nowrap;
       }
-      .back-btn {
-        display: inline-block;
+      .brand-host {
+        color: #94a3b8;
+        font-weight: 500;
+        font-size: 0.85rem;
+        margin-left: 0.5rem;
+      }
+      .tab a {
         color: #cbd5e1;
         text-decoration: none;
-        padding: 0.4rem 0.85rem;
+        padding: 0.45rem 0.9rem;
         border-radius: 6px;
-        font-size: 0.9rem;
+        font-size: 0.92rem;
         font-weight: 600;
-        background: rgba(255, 255, 255, 0.08);
+        text-align: center;
         transition: background 0.2s, color 0.2s;
       }
-      .back-btn:hover {
-        background: rgba(255, 255, 255, 0.16);
-        color: #ffffff;
-      }
-      .container {
-        max-width: 560px;
-        margin: 2.25rem auto;
-        padding: 0 1rem;
-      }
+      .tab a:hover { background: rgba(255, 255, 255, 0.1); color: #ffffff; }
+      .tab a.active { background: var(--buttonReady); color: #ffffff; }
+      .container { max-width: 820px; margin: 1.5rem auto 3rem auto; padding: 0 1rem; }
       .card {
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
+        background: var(--menuBackground);
+        border: 1px solid var(--itemBorder);
         border-radius: 10px;
         box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
-        padding: 1.5rem;
+        padding: 1.25rem;
       }
-      .card-title {
-        font-size: 1.2rem;
-        font-weight: 700;
-        color: #0f172a;
-        margin: 0 0 0.25rem 0;
-      }
-      .card-subtitle {
-        font-size: 0.88rem;
-        color: #64748b;
-        margin: 0 0 1.25rem 0;
-      }
+      .header { font-size: 1.15rem; font-weight: 700; color: var(--headingText); margin-bottom: 0.25rem; }
+      .subheader { font-size: 0.88rem; color: var(--mutedText); margin-bottom: 1rem; }
       .upload-box {
         display: flex;
         flex-direction: column;
@@ -409,72 +458,65 @@ const char* otaPage_html = R"~(
         justify-content: center;
         gap: 0.5rem;
         padding: 1.75rem 1rem;
-        border: 2px dashed #cbd5e1;
+        border: 2px dashed var(--dropBorder);
         border-radius: 8px;
-        background: #f8fafc;
+        background: var(--dropBg);
         text-align: center;
         cursor: pointer;
         transition: border-color 0.15s, background 0.15s;
       }
-      .upload-box:hover {
-        border-color: #2563eb;
-        background: #eff6ff;
-      }
+      .upload-box:hover, .upload-box.drag { border-color: var(--buttonReady); background: var(--dropHover); }
       .upload-btn {
         display: inline-block;
-        background: #2563eb;
-        color: #ffffff;
+        background: var(--buttonReady);
+        color: var(--buttonText);
         padding: 0.5rem 1.15rem;
         border-radius: 6px;
-        font-size: 0.9rem;
+        font-size: 0.88rem;
         font-weight: 600;
       }
-      .upload-hint {
-        font-size: 0.8rem;
-        color: #64748b;
-      }
-      #otafile {
-        display: none;
-      }
-      .progress-wrap {
-        margin-top: 1.25rem;
-      }
-      progress {
-        width: 100%;
-        height: 12px;
-        accent-color: #2563eb;
-        border-radius: 6px;
-      }
-      #status {
-        margin: 0.75rem 0 0.2rem 0;
-        font-size: 0.95rem;
-        font-weight: 600;
-        color: #0f172a;
-        min-height: 1.4em;
-      }
+      .upload-box:hover .upload-btn { background: var(--buttonHover); }
+      .upload-hint { font-size: 0.8rem; color: var(--mutedText); }
+      #otafile { display: none; }
+      .progress-wrap { margin-top: 1.1rem; }
+      progress { width: 100%; height: 10px; accent-color: var(--buttonReady); }
+      #status { margin: 0.6rem 0 0.2rem 0; font-weight: 600; color: var(--headingText); min-height: 1.4em; }
+      #status.ok { color: var(--okText); }
+      #status.err { color: var(--errText); }
       #loaded_n_total {
         margin: 0;
         font-size: 0.82rem;
-        color: #64748b;
+        color: var(--mutedText);
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Courier New", monospace;
         min-height: 1.2em;
+      }
+      .notes { margin: 1rem 0 0 0; padding-left: 1.1rem; font-size: 0.82rem; color: var(--mutedText); }
+      @media (max-width: 600px) {
+        .tab { padding: 0.45rem 0.5rem; gap: 0.25rem; }
+        .brand { width: 100%; margin-bottom: 0.2rem; padding-left: 0.25rem; }
+        .tab a { flex: 1 1 0; min-width: 0; padding: 0.5rem 0.2rem; font-size: 0.8rem; white-space: nowrap; }
+        .container { margin-top: 0.75rem; padding: 0 0.5rem; }
+        .card { padding: 0.8rem; }
       }
     </style>
   </head>
   <body>
-    <div class="topbar">
-      <span class="brand">⛔ ESP32 AdBlocker</span>
-      <a href="javascript:history.back()" class="back-btn">&larr; Go Back</a>
+    <div class="tab">
+      <span class="brand">⛔ ESP32 AdBlocker<span class="brand-host" id="devHost"></span></span>
+      <a href="/">AdBlocker</a>
+      <a href="/#ShowLog">Show Log</a>
+      <a href="/#EditConfig">Edit Config</a>
+      <a href="/web?OTA.htm" class="active">OTA Upload</a>
     </div>
     <div class="container">
       <div class="card">
-        <h2 class="card-title">OTA &amp; File Upload</h2>
-        <p class="card-subtitle">Select a firmware (.bin) file or a web data file to upload to the ESP32.</p>
+        <div class="header">OTA &amp; File Upload</div>
+        <div class="subheader">Upload new firmware (.bin) or a web page file (AdBlocker.htm, common.js) to the device.</div>
         <form id="upload_form" enctype="multipart/form-data" method="post">
-          <label class="upload-box" for="otafile">
-            <span class="upload-btn">Choose File to Upload</span>
-            <span class="upload-hint">Upload starts automatically once a file is selected</span>
-            <input type="file" name="otafile" id="otafile" onchange="otaUploadFile()">
+          <label class="upload-box" for="otafile" id="dropBox">
+            <span class="upload-btn">Choose file</span>
+            <span class="upload-hint">or drop it here &ndash; the upload starts as soon as a file is selected</span>
+            <input type="file" name="otafile" id="otafile" onchange="otaUploadFile(this.files[0])">
           </label>
           <div class="progress-wrap">
             <progress id="progressOta" value="0" max="100"></progress>
@@ -482,21 +524,43 @@ const char* otaPage_html = R"~(
             <p id="loaded_n_total"></p>
           </div>
         </form>
+        <ul class="notes">
+          <li>Firmware: the device restarts after the upload; DNS is back within a few seconds.</li>
+          <li>Web files replace the copy on the device; reload the page afterwards.</li>
+        </ul>
       </div>
     </div>
 
     <script>
-      const defaultPort = window.location.protocol == 'http:' ? 80 : 443; 
+      const defaultPort = window.location.protocol == 'http:' ? 80 : 443;
       const webPort = !window.location.port ? defaultPort : window.location.port; // in case alternative ports specified
       const webServer = window.location.protocol + '//' + document.location.hostname + ':' + webPort;
       const $ = document.querySelector.bind(document);
-   
-      async function otaUploadFile() {
-        // notify server to start ota 
-        let file = $("#otafile").files[0];
+      document.title = location.hostname + ' · OTA Upload';
+      $('#devHost').textContent = location.hostname;
+
+      function setStatus(text, cls = '') {
+        $("#status").textContent = text;
+        $("#status").className = cls;
+      }
+
+      // drag and drop onto the upload box
+      const box = $('#dropBox');
+      ['dragenter', 'dragover'].forEach(ev => box.addEventListener(ev, e => { e.preventDefault(); box.classList.add('drag'); }));
+      ['dragleave', 'drop'].forEach(ev => box.addEventListener(ev, e => { e.preventDefault(); box.classList.remove('drag'); }));
+      box.addEventListener('drop', e => { if (e.dataTransfer.files.length) otaUploadFile(e.dataTransfer.files[0]); });
+
+      async function otaUploadFile(file) {
+        // notify server to start ota
         if (!file) return;
-        $("#status").innerHTML = "Starting upload: " + file.name + "...";
-        const response = await fetch('/control?startOTA=' + encodeURIComponent(file.name));
+        setStatus("Starting upload: " + file.name + "...");
+        let response;
+        try {
+          response = await fetch('/control?startOTA=' + encodeURIComponent(file.name), {headers: {'X-AdBlocker': '1'}});
+        } catch (e) {
+          setStatus("Device not reachable", 'err');
+          return;
+        }
         if (response.ok) {
           // submit file for uploading
           let xhr = new XMLHttpRequest();
@@ -505,30 +569,32 @@ const char* otaPage_html = R"~(
           xhr.addEventListener("error", errorHandler, false);
           xhr.addEventListener("abort", abortHandler, false);
           xhr.open("POST", webServer + '/upload');
+          xhr.setRequestHeader('X-AdBlocker', '1'); // local change: CSRF guard on the device
           xhr.send(file);
-        } else alert(response.status + ": " + response.statusText); 
+        } else setStatus("Refused: " + response.status + " " + response.statusText, 'err');
       }
 
       function progressHandler(event) {
-        $("#loaded_n_total").innerHTML = "Uploaded " + event.loaded + " of " + event.total + " bytes";
+        $("#loaded_n_total").textContent = "Uploaded " + event.loaded.toLocaleString() + " of " + event.total.toLocaleString() + " bytes";
         let percent = (event.loaded / event.total) * 100;
         $("#progressOta").value = Math.round(percent);
-        $("#status").innerHTML = Math.round(percent) + "% transferred";
-        if (event.loaded == event.total) $("#status").innerHTML = 'Uploaded, waiting for completion result...';
+        setStatus(Math.round(percent) + "% transferred");
+        if (event.loaded == event.total) setStatus('Uploaded, waiting for the result...');
       }
 
       function completeHandler(event) {
-        $("#status").innerHTML = event.target.responseText;
+        const text = event.target.responseText || 'Done';
+        setStatus(text, /fail/i.test(text) || event.target.status >= 400 ? 'err' : 'ok');
         $("#progressOta").value = 0;
       }
 
       function errorHandler(event) {
-        $("#status").innerHTML = "Upload Failed";
+        setStatus("Upload failed", 'err');
         $("#progressOta").value = 0;
       }
 
       function abortHandler(event) {
-        $("#status").innerHTML = "Upload Aborted";
+        setStatus("Upload aborted", 'err');
         $("#progressOta").value = 0;
       }
     </script>
@@ -540,32 +606,58 @@ const char* failPageS_html = R"~(
 <!DOCTYPE html>
 <html>
   <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="light dark">
     <title>Startup Failure</title>
+    <style>
+      body{font-family:-apple-system,"Segoe UI",Roboto,Arial,sans-serif;background:#f1f5f9;color:#1e293b;margin:0;padding:1rem}
+      .box{max-width:680px;margin:1rem auto;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:1.25rem}
+      h2{font-size:1.1rem;color:#991b1b;margin:0 0 1rem;overflow-wrap:anywhere}
+      .styled-button{display:inline-block;background:#2563eb;color:#fff;border:0;border-radius:6px;padding:.6rem 1rem;margin:.25rem .3rem .25rem 0;min-height:44px;font-size:.95rem;font-weight:600;line-height:1.6;cursor:pointer;text-decoration:none}
+      .styled-button:hover{background:#1d4ed8}
+      #appLog{white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,Consolas,monospace;font-size:.8rem;background:#0f172a;color:#e2e8f0;border-radius:8px;padding:.75rem;margin-top:1rem;max-height:60vh;overflow:auto}
+      #appLog:empty{display:none}
+      @media (prefers-color-scheme:dark){body{background:#0f172a;color:#e2e8f0}.box{background:#1e293b;border-color:#334155}h2{color:#fecaca}#appLog{background:#020617}}
+    </style>
     <script>
+      // local change: the device requires this header on /control (CSRF guard)
+      const H = {headers: {'X-AdBlocker': '1'}};
+      function msg(text) { document.getElementById('appLog').innerText = text; }
       function getLog() {
-        fetch('/control?displayLog=1')
+        fetch('/control?displayLog=1', H)
         .then(response => response.text())
-        .then(logdata => { document.getElementById('appLog').innerText = logdata;})
-        .catch(error => alert('Error fetching log:', error));
+        .then(logdata => { msg(logdata); })
+        .catch(error => msg('Error fetching log: ' + error));
       }
       function resetBlocklist() {
-        document.getElementById('appLog').innerText = 'Resetting blocklist URL to default (ESP32 restarts if the URL changed)...';
-        fetch('/control?zLoad=https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts').catch(() => {});
+        msg('Resetting blocklist URL to the default list and downloading it (no restart needed)...');
+        fetch('/control?zLoad=https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts', H)
+        .then(response => response.text()).then(text => { if (text) msg(text); }).catch(() => {});
+        setTimeout(() => { window.location.href = '/'; }, 15000);
+      }
+      function reboot() {
+        if (!confirm('Reboot the device now? DNS stops for about 10 seconds.')) return;
+        msg('Restarting...');
+        fetch('/control?reset=1', H).catch(() => {});
         setTimeout(() => { window.location.href = '/'; }, 8000);
       }
     </script>
   </head>
   <body>
+    <div class="box">
     <h2>
 )~";
 
 const char* failPageE_html = R"~(
     </h2>
-    <h3><a href="#" onclick="getLog(); return false;"><button class=styled-button>Check log</button></a></h3>
-    <h3><a href="#" onclick="resetBlocklist(); return false;"><button class=styled-button>Reset Blocklist URL to Default</button></a></h3>
-    <h3><a href=/control?reset=1><button class=styled-button>Reboot ESP after fix</button></a></h3>
-    <h3><a href=/web?OTA.htm><button class=styled-button>OTA Update</button></a></h3>
+    <button type="button" class="styled-button" onclick="getLog()">Check log</button>
+    <button type="button" class="styled-button" onclick="resetBlocklist()">Reset blocklist URL to default</button>
+    <button type="button" class="styled-button" onclick="reboot()">Reboot ESP after fix</button>
+    <a class="styled-button" href="/web?AdBlocker.htm">Open main page anyway</a>
+    <a class="styled-button" href="/web?OTA.htm">OTA Update</a>
     <div id="appLog"></div>
+    </div>
   </body>
 </html>
 )~";

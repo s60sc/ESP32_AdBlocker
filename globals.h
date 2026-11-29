@@ -209,6 +209,7 @@ void remoteServerReset();
 void removeChar(char* s, char c);
 void replaceChar(char* s, char c, char r);
 void resetCrashLoop();
+extern bool safeMode; // local change: set after repeated crashes, app (DNS) not started
 void reset_log();
 void resetWatchDog(int wdIndex, uint32_t wdTimeout = 1);
 bool retrieveConfigVal(const char* variable, char* value);

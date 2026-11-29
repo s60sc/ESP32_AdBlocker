@@ -54,7 +54,7 @@
 #define IN_FILE_NAME_LEN 128
 #define JSON_BUFF_LEN (1024 * 4) // set big enough to hold json string
 #define MAX_CONFIGS 70 // > number of entries in configs.txt
-#define GITHUB_PATH "/s60sc/ESP32_AdBlocker/main"
+#define GITHUB_PATH "/PoloB12/ESP32_AdBlocker/mrc-based" // local change: our web UI, not upstream's (fetched only if missing)
 #define CUSTOM_FILE_PATH DATA_DIR "/custom" TEXT_EXT
 
 #define STORAGE LittleFS // One of LittleFS or SD_MMC
@@ -72,7 +72,7 @@
 #define INCLUDE_MQTT false    // mqtt.cpp
 #define INCLUDE_TGRAM false   // telegram.cpp
 #define INCLUDE_CERTS false   // setupAssist.cpp (if using app https server)
-#define INCLUDE_WEBDAV true   // webDav.cpp (WebDAV protocol)
+#define INCLUDE_WEBDAV false  // webDav.cpp (WebDAV protocol) - local change: off, it gave any LAN host read/write of all files
 
 #if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32P4
 #define SERVER_STACK_SIZE (1024 * 8)

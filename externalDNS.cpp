@@ -66,6 +66,7 @@ typedef struct {
 #define KF_EDNS 1
 #define KF_CD   2
 #define KF_DO   4
+#define KF_NORD 8   // local change: RD=0 queries get a different answer, keep them out of the RD=1 entry
 
 typedef struct {
   bool used;
@@ -104,6 +105,7 @@ static RxSlot* rxSlots = NULL;
 static QueueHandle_t rxQueue = NULL;   // indices of filled slots
 static QueueHandle_t freeQueue = NULL; // indices of free slots
 static volatile uint32_t statDropped = 0;
+static volatile uint32_t statRefused = 0; // local change: queries from non-local addresses ignored
 static Pending* pending = NULL;
 static CacheSlot* cache = NULL;
 static uint8_t primarySrv = 0;
@@ -291,8 +293,10 @@ static bool rebindAllowed(const char* name) {
   size_t n = strlen(name);
   const char* e = rebindAllow;
   while (*e) {
+    while (*e == ' ') e++;                                  // tolerate "a, b"
     const char* end = strchr(e, ',');
     size_t el = end ? (size_t)(end - e) : strlen(e);
+    while (el && e[el - 1] == ' ') el--;
     if (el && el <= n && !strncasecmp(name + n - el, e, el) && (el == n || name[n - el - 1] == '.')) return true;
     if (!end) break;
     e = end + 1;
@@ -344,6 +348,7 @@ static uint32_t replyTtl(const uint8_t* p, int len, int qEnd) {
     uint16_t type = rd16(p + t);
     if (type == TYPE_OPT) {
       if (rd16(p + t + 8)) return 0;          // OPT carries options (e.g. cookies): client specific
+      if (p[t + 4] || p[t + 5]) return 0;     // local change: extended RCODE (eg BADVERS) / EDNS version != 0
       continue;
     }
     if (i < an + ns && rd32(p + t + 4) < minTtl) minTtl = rd32(p + t + 4);
@@ -589,6 +594,7 @@ static void handleClient(uint8_t* q, int len, const Peer* cli) {
 
   // cache key flags; clamp advertised EDNS size so replies fit one unfragmented packet
   uint8_t flags = (q[3] & 0x10) ? KF_CD : 0;
+  if (!(q[2] & 0x01)) flags |= KF_NORD;
   int opt = findOpt(q, len, qEnd);
   if (opt == -2) { sendError(q, qEnd, cli, 1); return; }
   if (opt >= 0) {
@@ -633,10 +639,19 @@ static void handleClient(uint8_t* q, int len, const Peer* cli) {
 
 /************************ task **************************/
 
+static bool localClient(const ip_addr_t* addr) {
+  // local change: only answer clients in private / link-local / CGNAT ranges, so a forwarded or
+  // exposed port 53 cannot be used as an open resolver (amplification) from the internet
+  uint32_t ip = ip4_addr_get_u32(ip_2_ip4(addr));
+  const uint8_t* a = (const uint8_t*)&ip;
+  return isPrivate4(a) || (a[0] == 100 && (a[1] & 0xC0) == 64);
+}
+
 static void udpRecv(void* arg, struct udp_pcb* pcb, struct pbuf* p, const ip_addr_t* addr, u16_t port) {
   // lwIP thread: copy datagram into a free slot and hand it to dnsTask, never block
   uint16_t idx;
-  if (IP_IS_V4(addr) && p->tot_len <= MAX_PKT && xQueueReceive(freeQueue, &idx, 0) == pdTRUE) {
+  if (IP_IS_V4(addr) && !arg && !localClient(addr)) statRefused++;
+  else if (IP_IS_V4(addr) && p->tot_len <= MAX_PKT && xQueueReceive(freeQueue, &idx, 0) == pdTRUE) {
     RxSlot* s = rxSlots + idx;
     s->len = pbuf_copy_partial(p, s->data, p->tot_len, 0);
     s->fromUpstream = (arg != NULL);
@@ -649,6 +664,7 @@ static void udpRecv(void* arg, struct udp_pcb* pcb, struct pbuf* p, const ip_add
 
 static void dnsTask(void *parameter) {
   uint32_t lastSweep = millis();
+  uint8_t burst = 0;
   for (;;) {
     uint16_t idx;
     if (xQueueReceive(rxQueue, &idx, pdMS_TO_TICKS(100)) == pdTRUE) {
@@ -656,7 +672,10 @@ static void dnsTask(void *parameter) {
       if (s->fromUpstream) handleUpstream(s->data, s->len, &s->from);
       else handleClient(s->data, s->len, &s->from);
       xQueueSend(freeQueue, &idx, 0);
-    }
+      // local change: under a sustained flood let the idle task run, else the task watchdog
+      // (idle tasks of both cores, 60 s) resets the device
+      if (++burst >= 64) { burst = 0; vTaskDelay(1); }
+    } else burst = 0;
     if (millis() - lastSweep >= 50) {
       lastSweep = millis();
       checkTimeouts();
@@ -670,7 +689,7 @@ void dnsStats() {
   LOG_INF("DNS: %lu queries, %lu cache hits (%lu%%), %lu forwarded, %lu in flight, upstream %s",
           statQueries, statHits, statQueries ? statHits * 100 / statQueries : 0, statForwarded, inFlight,
           primarySrv ? ST_ns2 : ST_ns1);
-  LOG_INF("DNS: %lu upstream timeouts, %lu dropped, %lu rebind blocked", statTimeouts, statDropped, statRebind);
+  LOG_INF("DNS: %lu upstream timeouts, %lu dropped, %lu rebind blocked, %lu non-local refused", statTimeouts, statDropped, statRebind, statRefused);
 }
 
 static struct udp_pcb* udpOpen(uint16_t port, void* arg) {
@@ -698,7 +717,9 @@ void prepDNS() {
     LOG_WRN("%s", startupFailure);
     return;
   }
-  if (xTaskCreatePinnedToCore(dnsTask, "dnsTask", 6144, NULL, 3, NULL, 1) != pdPASS) {
+  // local change: priority 6 (was 3) - above the web server (5) so UI activity cannot delay DNS,
+  // still below the ETH (15), lwIP (18) and WiFi (23) tasks
+  if (xTaskCreatePinnedToCore(dnsTask, "dnsTask", 6144, NULL, 6, NULL, 1) != pdPASS) {
     snprintf(startupFailure, SF_LEN, STARTUP_FAIL "DNS worker not started");
     LOG_WRN("%s", startupFailure);
     return;
@@ -733,7 +754,7 @@ static DnsResult queryUpstream(const char* host, uint16_t qtype, uint8_t* rdata,
     while (*hp) {
       const char* dot = strchr(hp, '.');
       size_t lbl = dot ? (size_t)(dot - hp) : strlen(hp);
-      if (!lbl || lbl > 63 || pos + lbl + 5 > sizeof(qbuf)) { ok = false; break; }
+      if (!lbl || lbl > 63 || pos + lbl + 6 > sizeof(qbuf)) { ok = false; break; } // label + root + type/class
       qbuf[pos++] = (uint8_t)lbl;
       memcpy(qbuf + pos, hp, lbl);
       pos += lbl;

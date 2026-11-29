@@ -5,6 +5,7 @@
 
 #include "appGlobals.h"
 #include <algorithm>
+#include "esp_rom_crc.h"
 
 const size_t prvtkey_len = 0;
 const size_t cacert_len = 0;
@@ -21,11 +22,25 @@ static char fileURL3[IN_FILE_NAME_LEN] = {0};
 static volatile bool pauseOn = false;          // local change: timed pause of blocking
 static uint32_t pauseUntilMs = 0;
 static bool pauseShown = false;                // pauseLeft status text shows a pause
-// local change: a user Reload restarts the device; this survives the soft restart so that boot
-// downloads fresh lists instead of only restoring the flash snapshot
-#define RELOAD_MAGIC 0x52454C44                // "RELD"
-static RTC_NOINIT_ATTR uint32_t reloadRequest;
-static bool forcedReload = false;
+// local change: downloads run in statusCheckTask via doAppPing(), never in setup() and never by
+// restarting the device, so DNS is served from the first seconds of a boot and during a Reload
+static volatile bool reloadRequested = false;  // user pressed Reload
+static bool downloadPending = false;           // boot / retry download still to do
+static uint32_t retryAtMs = 0;                 // earliest retry after a failed download
+static time_t lastLoadEpoch = 0;               // when the active list was downloaded (0 = unknown)
+static uint8_t listNum = 0, listTotal = 0;     // progress "1/2 45%" with extra lists
+static uint32_t parsedDomains = 0;             // domains found in the current download
+#define MIN_LIST_DOMAINS 10                    // fewer = not a blocklist (error / captive page)
+static char progText[32] = "";
+static void setProg(const char* s) {
+  strlcpy(progText, s, sizeof(progText));
+  updateConfigVect("loadProg", s);
+}
+// local change: last few blocked names for the web page ("what broke this site?")
+#define RECENT_MAX 10
+static char recentName[RECENT_MAX][64];
+static time_t recentTime[RECENT_MAX];
+static uint8_t recentHead = 0;
 
 bool blockingPaused() {
   // cheap check for dnsTask; expiry is reported by doAppPing()
@@ -90,6 +105,27 @@ static size_t formatDomain(char* domName) {
   return domLen - wwwOffset;
 }
 
+static void removeDomainAt(uint32_t idx) {
+  // local change: remove a sorted entry (caller holds blLock). Deleting used to blank the name in
+  // place, which left "" inside the sorted table and made binary search miss neighbouring domains.
+  if (idx < 2 || idx >= itemsLoaded) return;   // 0 and 1 are the "!" and "#" sentinels
+  memmove(&ptrs[idx], &ptrs[idx + 1], (itemsLoaded - idx) * sizeof(uint32_t)); // incl. trailing sentinel
+  itemsLoaded--;
+  pendingItems = itemsLoaded;
+  lastBlockedDomain[0] = 0;
+}
+
+static void noteRecent(const char* name) {
+  blLock();
+  uint8_t last = (recentHead + RECENT_MAX - 1) % RECENT_MAX;
+  if (strcmp(recentName[last], name)) {
+    strlcpy(recentName[recentHead], name, sizeof(recentName[0]));
+    recentTime[recentHead] = time(NULL);
+    recentHead = (recentHead + 1) % RECENT_MAX;
+  }
+  blUnlock();
+}
+
 static void addDomain(uint32_t ptr, const char* domainStr, size_t domLen) {
   // domain names stored linearly in 'storage' in order received
   // pointer to each domain stored in 'ptrs' sorted alphabetically by corresponding domain
@@ -148,8 +184,10 @@ static bool domainLess(uint32_t a, uint32_t b) {
   return strcmp(storage + a, storage + b) < 0;
 }
 
-static void finalizeBlocklist() {
+static void finalizeBlocklist(bool forSpace = false) {
   // Sort pointer table in O(N log N), drop duplicates & empty (deleted) entries, and compact storage
+  // local change: compaction (offset sort + move + second name sort, seconds of unfiltered DNS) only
+  // when space is needed or more than 1/8 of the arena is wasted by dropped duplicates
   uint32_t n = pendingItems;
   if (n <= itemsLoaded) {
     blLock();
@@ -181,21 +219,24 @@ static void finalizeBlocklist() {
     if ((i & 0xFFF) == 0) vTaskDelay(1);
   }
 
-  // Compact storage: walk live names in storage order and slide each down over gaps
-  vTaskDelay(1);
-  std::sort(ptrs, ptrs + u);
-  size_t w = 0;
-  for (uint32_t i = 0; i < u; i++) {
-    size_t len = strlen(storage + ptrs[i]) + 1;
-    if (ptrs[i] != w) memmove(storage + w, storage + ptrs[i], len);
-    ptrs[i] = w;
-    w += len;
-    if ((i & 0xFFF) == 0) vTaskDelay(1);
+  size_t live = 0;
+  for (uint32_t i = 0; i < u; i++) live += strlen(storage + ptrs[i]) + 1;
+  if (forSpace || (blocklistSize - live) * 8 > storageSize) {
+    // Compact storage: walk live names in storage order and slide each down over gaps
+    vTaskDelay(1);
+    std::sort(ptrs, ptrs + u);
+    size_t w = 0;
+    for (uint32_t i = 0; i < u; i++) {
+      size_t len = strlen(storage + ptrs[i]) + 1;
+      if (ptrs[i] != w) memmove(storage + w, storage + ptrs[i], len);
+      ptrs[i] = w;
+      w += len;
+      if ((i & 0xFFF) == 0) vTaskDelay(1);
+    }
+    if (blocklistSize > w) memset(storage + w, 0, blocklistSize - w); // addDomain() relies on zeroed free space
+    blocklistSize = w;
+    std::sort(ptrs, ptrs + u, domainLess); // back into alphabetical order for binary search
   }
-  if (blocklistSize > w) memset(storage + w, 0, blocklistSize - w); // addDomain() relies on zeroed free space
-  blocklistSize = w;
-
-  std::sort(ptrs, ptrs + u, domainLess); // back into alphabetical order for binary search
   ptrs[u] = blocklistSize; // trailing sentinel
   vTaskDelay(1);
 
@@ -260,6 +301,7 @@ bool isDomainBlocked(const char* domainName, bool* pausedHit) {
       blocked = false;
       if (pausedHit) *pausedHit = true;
     }
+    if (blocked) noteRecent(lookupName);
 
     // Mitigate stat overcounting:
     // 1. Skip reverse-DNS PTR lookups (*.in-addr.arpa / *.ip6.arpa) which are not real domain visits.
@@ -348,10 +390,7 @@ static void checkDomain(const char* inName, bool doUpdate, bool doDelete) {
         // delete or just check
         blLock();
         uint32_t blPtr = binarySearch(domName, false);
-        if (doDelete && blPtr) {
-          *(storage + ptrs[blPtr]) = 0; // set domain name empty
-          lastBlockedDomain[0] = 0;     // invalidate single-entry cache
-        }
+        if (doDelete && blPtr) removeDomainAt(blPtr);
         blUnlock();
         if (doDelete) { // deletion
           if (blPtr) {
@@ -387,6 +426,7 @@ static void extractBlocklist() {
       if (!strcasecmp(tokenItem, "localhost") ||
           !strcasecmp(tokenItem, "localhost.localdomain") ||
           !strcasecmp(tokenItem, "local")) return;
+      parsedDomains++;
       appendDomain(tokenItem, domLen); // capacity is checked by the download loop
     }
   }
@@ -444,15 +484,20 @@ static bool downloadOne(const char* url) {
     res = false; // only true once HTTP download actually succeeds
     HTTPClient https;
     size_t downloadSize = 0;
-    char progStr[10];
+    char progStr[24];
+    parsedDomains = 0;
 
     if (https.begin(wclient, url)) {
       downloading = true;
+      // local change: follow redirects (a 301 body used to be parsed as an empty list), and HTTP/1.0
+      // so the server sends plain content and closes, instead of chunked framing parsed as data
+      https.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+      https.useHTTP10(true);
       LOG_INF("Downloading %s\n", url);
       int httpCode = https.GET();
       if (httpCode > 0) {
         uint32_t loadTime = millis();
-        if (httpCode == HTTP_CODE_OK || httpCode == HTTP_CODE_MOVED_PERMANENTLY) {
+        if (httpCode == HTTP_CODE_OK) {
           // file available for download
           // get length of content (is -1 when Server sends no Content-Length header)
           int left = https.getSize();
@@ -488,7 +533,14 @@ static bool downloadOne(const char* url) {
             lineLen = 0;
             extractBlocklist();
             if (pendingItems >= maxDomains || storageSize - blocklistSize < maxLineLen) {
-              finalizeBlocklist(); // deduplicate and compact to reclaim space
+              uint32_t before = pendingItems;
+              finalizeBlocklist(true); // deduplicate and compact to reclaim space
+              // local change: stop if that reclaimed almost nothing, instead of re-sorting the full
+              // list (seconds of unfiltered DNS each time) for every few duplicates
+              if (before - pendingItems < maxDomains / 100 && storageSize - blocklistSize < 64 * 1024) {
+                LOG_ALT("Blocklist truncated, memory full");
+                return false;
+              }
               savedBlSize = blocklistSize;
               if (pendingItems >= maxDomains) {
                 LOG_ALT("Blocklist truncated as domain limit reached %u", maxDomains);
@@ -499,12 +551,15 @@ static bool downloadOne(const char* url) {
                 return false;
               }
             }
-            if (++lineCnt % 1000 == 0 && left > 0) {
-              // show progress
-              float loadProg = (float)(downloadSize * 100.0 / (downloadSize + left));
-              LOG_RAW("%0.1f%%\n", loadProg);
-              sprintf(progStr, "%0.1f%%", loadProg);
-              updateConfigVect("loadProg", progStr);
+            if (++lineCnt % 1000 == 0) {
+              // show progress, with the list number when extra lists are configured
+              char numStr[8] = "";
+              if (listTotal > 1) snprintf(numStr, sizeof(numStr), "%u/%u ", listNum, listTotal);
+              if (left > 0) {
+                float loadProg = (float)(downloadSize * 100.0 / (downloadSize + left));
+                snprintf(progStr, sizeof(progStr), "%s%0.1f%%", numStr, loadProg);
+              } else snprintf(progStr, sizeof(progStr), "%s%s", numStr, fmtSize(downloadSize)); // size unknown
+              setProg(progStr);
             }
             return true;
           };
@@ -538,17 +593,21 @@ static bool downloadOne(const char* url) {
 
           // A cut-off download (eg Wi-Fi drop or timeout) must not count as success,
           // otherwise a partial list replaces the active list and overwrites the flash snapshot.
-          if ((left > 0 || timedOut || downloadSize == 0) && !full && !stopLoad) {
+          // local change: a user Stop and a "list" without entries (error / captive page) fail too
+          if (!full && !stopLoad && lineLen) processLine(); // last line without trailing newline
+          bool tooFew = !full && parsedDomains < MIN_LIST_DOMAINS;
+          if (((left > 0 || timedOut || downloadSize == 0) && !full) || stopLoad || tooFew) {
             if (blocklistSize > savedBlSize) {
               memset(storage + savedBlSize, 0, blocklistSize - savedBlSize);
               blocklistSize = savedBlSize;
             }
             pendingItems = itemsLoaded;
-            if (left > 0) LOG_WRN("Download incomplete, %s missing - treated as failed", fmtSize(left));
-            else LOG_WRN("Download incomplete (%s read) - treated as failed", fmtSize(downloadSize));
+            if (stopLoad) LOG_WRN("Download stopped by user");
+            else if (left > 0) LOG_WRN("Download incomplete, %s missing - treated as failed", fmtSize(left));
+            else if (timedOut || downloadSize == 0) LOG_WRN("Download incomplete (%s read) - treated as failed", fmtSize(downloadSize));
+            else LOG_WRN("Only %lu domains found in %s - not a blocklist, treated as failed", (unsigned long)parsedDomains, fmtSize(downloadSize));
             res = false;
           } else {
-            if (!full && lineLen) processLine(); // handle last line without trailing newline
             finalizeBlocklist();
             LOG_INF("Download complete, processed %s in %lu secs", fmtSize(downloadSize), (unsigned long)((millis() - loadTime) / 1000));
             LOG_ALT("Loaded %lu blocked domains excluding %lu duplicates, using %s of %s",
@@ -574,8 +633,12 @@ static bool downloadBlockList() {
   const char* urls[] = {fileURL, fileURL2, fileURL3};
   bool res = false;
   int extras = 0, extrasOk = 0;
+  listTotal = 0;
+  listNum = 0;
+  for (int i = 0; i < 3; i++) if (urls[i][0]) listTotal++;
   for (int i = 0; i < 3 && !stopLoad; i++) {
     if (!urls[i][0]) continue;
+    listNum++;
     bool ok = downloadOne(urls[i]);
     if (i == 0) {
       res = ok;
@@ -587,13 +650,14 @@ static bool downloadBlockList() {
     }
   }
   if (stopLoad) {
+    // local change: a stop is a failed load - the caller restores the previous list, nothing is saved
     LOG_ALT("Blocklist load stopped by user request");
-    updateConfigVect("loadProg", "Stopped");
-    return true;
+    setProg("Stopped");
+    return false;
   }
   if (res && extras) LOG_ALT("Blocklists loaded: primary + %d of %d extra, %lu domains in total",
                              extrasOk, extras, (unsigned long)(itemsLoaded > 2 ? itemsLoaded - 2 : 0));
-  updateConfigVect("loadProg", res ? (extrasOk < extras ? "Complete (extra failed)" : "Complete") : "Failed");
+  setProg(res ? (extrasOk < extras ? "Complete (extra failed)" : "Complete") : "Failed");
   return res;
 }
 
@@ -628,8 +692,7 @@ static void loadCustom() {
             customAdded++;
           } else {
             // deletion
-            *(storage + ptrs[blPtr]) = 0; // set domain name empty
-            lastBlockedDomain[0] = 0;
+            removeDomainAt(blPtr);
             customDeleted++;
           }
         } else LOG_WRN("Ignored custom %s of %s", doAdd ? "addition" : "deletion", domName);
@@ -648,15 +711,20 @@ static void showBlockList(int maxItems = 0) {
   LOG_RAW("Total %lu items\n", itemsLoaded);
 }
 
-/* incremental CRC32 */
-static uint32_t crc32_begin() { return 0xFFFFFFFFu; }
-static uint32_t crc32_upd(uint32_t c, const uint8_t* d, size_t n) {
-  while (n--) { c ^= *d++;
-    for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320 & (-(int32_t)(c & 1)));
-  }
-  return c;
+/* incremental CRC32 (standard zlib CRC-32)
+ * local change: table driven ROM routine instead of bit by bit; it handles the ~ pre/post
+ * conditioning itself and continues from a previous result, so stored snapshots stay valid */
+static uint32_t crc32_begin() { return 0; }
+static uint32_t crc32_upd(uint32_t c, const uint8_t* d, size_t n) { return esp_rom_crc32_le(c, d, n); }
+static uint32_t crc32_end(uint32_t c) { return c; }
+
+static inline void snapSplit(const char* prev, size_t prevLen, const char* cur, size_t cl, size_t& ml, size_t& sl) {
+  // front coding: length of prefix shared with the previous name, and the rest
+  ml = 0;
+  while (ml < cl && ml < prevLen && ml < 255 && cur[ml] == prev[ml]) ml++;
+  sl = cl - ml;
+  if (sl > 255) { ml -= (sl - 255); sl = 255; }
 }
-static uint32_t crc32_end(uint32_t c) { return c ^ 0xFFFFFFFFu; }
 
 /* Logs the reason, closes the snapshot file, and bails out.
    GCC/Clang string-concatenation with __VA_ARGS__ keeps printf formatting. */
@@ -683,169 +751,127 @@ struct SnapHdr {
 /* Persist the used portion of the arena, compressed. Called after every
  * successful download; LittleFS wear-leveling makes 1 write/day trivial. */
 static void saveSnapshot() {
-  if (itemsLoaded < 3 || blocklistSize < 4096) { 
-    LOG_WRN("Snap skip: tiny"); 
-    return; 
-  }
-
-  // LittleFS space check (worst-case encoding: every entry unmatched + trailing CRC)
-  uint32_t worstCase = blocklistSize + itemsLoaded * 2 + sizeof(SnapHdr) + sizeof(uint32_t) + 4096;
-  uint32_t freeFs = STORAGE.totalBytes() - STORAGE.usedBytes();
-  if (freeFs < worstCase) {
-    LOG_WRN("Snap skipped: flash free %uKB < needed ~%uKB",
-            (unsigned)(freeFs / 1024), (unsigned)(worstCase / 1024));
+  if (itemsLoaded < 3 || blocklistSize < 4096) {
+    LOG_WRN("Snap skip: tiny");
     return;
   }
 
-  // corruption tripwire accumulators
-  uint32_t nameBytes  = 0;
-  uint32_t matchBytes = 0;
-
-  // Compute exact packed arena size expected by loadSnapshot() (accounts for deduped/deleted entries)
-  uint32_t packedBlSize = 0;
+  // local change: pass 1 encodes without writing - exact sizes and CRC - so an unchanged list
+  // (most days) is not rewritten: saves flash wear and the CPU stalls of a multi-MB flash write
+  uint32_t packedBlSize = 0, encBytes = 0;
+  uint32_t crc = crc32_begin();
+  const char* prev = "";
+  size_t prevLen = 0;
   for (uint32_t i = 0; i < itemsLoaded; i++) {
+    if ((i & 0x1FFF) == 0) vTaskDelay(1);
+    const char* cur = storage + ptrs[i];
     size_t maxCur = blocklistSize - ptrs[i];
-    size_t cl = strnlen(storage + ptrs[i], maxCur);
+    size_t cl = strnlen(cur, maxCur);            // BOUNDED strlen
     if (cl >= maxCur) {
       LOG_ERR("Snap: entry %u UNTERMINATED at offset %u", (unsigned)i, (unsigned)ptrs[i]);
       return;
     }
+    size_t ml, sl;
+    snapSplit(prev, prevLen, cur, cl, ml, sl);
+    uint8_t lens[2] = { (uint8_t)ml, (uint8_t)sl };
+    crc = crc32_upd(crc, lens, 2);
+    if (sl) crc = crc32_upd(crc, (const uint8_t*)cur + ml, sl);
+    encBytes += 2 + sl;
     packedBlSize += cl + 1;
+    prev = cur;
+    prevLen = cl;
+  }
+  uint32_t finalCrc = crc32_end(crc);
+
+  File old = STORAGE.open(SNAP_PATH, FILE_READ);
+  if (old) {
+    SnapHdr oh;
+    uint32_t oldCrc = 0;
+    bool same = old.size() == sizeof(oh) + encBytes + sizeof(oldCrc)
+             && old.read((uint8_t*)&oh, sizeof(oh)) == sizeof(oh)
+             && oh.magic == SNAP_MAGIC && oh.ver == SNAP_VER && oh.items == itemsLoaded && oh.blsize == packedBlSize
+             && old.seek(old.size() - sizeof(oldCrc))
+             && old.read((uint8_t*)&oldCrc, sizeof(oldCrc)) == sizeof(oldCrc) && oldCrc == finalCrc;
+    old.close();
+    if (same) {
+      LOG_INF("Snapshot unchanged (%u items), flash not rewritten", (unsigned)itemsLoaded);
+      return;
+    }
   }
 
-  SnapHdr h; 
+  // LittleFS space check (exact size + margin; the old file is only removed after the new one is written)
+  uint32_t needed = sizeof(SnapHdr) + encBytes + sizeof(uint32_t) + 4096;
+  uint32_t freeFs = STORAGE.totalBytes() - STORAGE.usedBytes();
+  if (freeFs < needed) {
+    LOG_WRN("Snap skipped: flash free %uKB < needed ~%uKB",
+            (unsigned)(freeFs / 1024), (unsigned)(needed / 1024));
+    return;
+  }
+
+  SnapHdr h;
   memset(&h, 0, sizeof(h));
-  h.magic = SNAP_MAGIC; 
+  h.magic = SNAP_MAGIC;
   h.ver = SNAP_VER;
-  h.items = itemsLoaded; 
+  h.items = itemsLoaded;
   h.blsize = packedBlSize;
-  h.blockCnt = blockCnt; 
-  h.allowCnt = allowCnt; 
+  h.blockCnt = blockCnt;
+  h.allowCnt = allowCnt;
   h.duplicates = duplicates;
 
   char tmpPath[80];
   snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", SNAP_PATH);
 
   File f = STORAGE.open(tmpPath, FILE_WRITE);
-  if (!f) { 
-    LOG_ERR("Snap OPEN FAILED: %s", tmpPath); 
-    return; 
-  }
-  
-  // Write the initial header to the file
-  if (f.write((uint8_t*)&h, sizeof(h)) != sizeof(h)) {
-    LOG_ERR("Snap: header write failed");
-    f.close();
-    STORAGE.remove(tmpPath);
+  if (!f) {
+    LOG_ERR("Snap OPEN FAILED: %s", tmpPath);
     return;
   }
-
-  uint32_t crc      = crc32_begin();
-  uint32_t encBytes = 0;
-  const char* prev    = "";
-  size_t      prevLen = 0;
-  bool ok = true;
+  bool ok = f.write((uint8_t*)&h, sizeof(h)) == sizeof(h);
   uint32_t t0 = millis();
 
-  // Buffered writing optimization for ESP32 flash architecture
+  // pass 2: write. Buffered, and throttled: every flash erase/program disables the cache on BOTH
+  // cores, so give dnsTask / lwIP / the ETH driver a window every 4 KB (local change)
   uint8_t buf[512];
-  size_t bufIdx = 0;
-
+  size_t bufIdx = 0, sinceYield = 0;
   auto flushBuffer = [&]() -> bool {
     if (bufIdx > 0) {
       if (f.write(buf, bufIdx) != bufIdx) return false;
+      sinceYield += bufIdx;
       bufIdx = 0;
+      if (sinceYield >= 4096) { sinceYield = 0; vTaskDelay(pdMS_TO_TICKS(10)); }
+    }
+    return true;
+  };
+  auto put = [&](const uint8_t* d, size_t n) -> bool {
+    while (n) {
+      if (bufIdx >= sizeof(buf) && !flushBuffer()) return false;
+      size_t chunk = sizeof(buf) - bufIdx;
+      if (chunk > n) chunk = n;
+      memcpy(buf + bufIdx, d, chunk);
+      bufIdx += chunk;
+      d += chunk;
+      n -= chunk;
     }
     return true;
   };
 
+  prev = "";
+  prevLen = 0;
   for (uint32_t i = 0; i < itemsLoaded && ok; i++) {
-    // Avoid TWDT reset triggers on huge blocklists
-    if ((i & 0x7FF) == 0) {
-      vTaskDelay(pdMS_TO_TICKS(1));
-    }
-
-    const char* cur    = storage + ptrs[i];
-    size_t      maxCur = blocklistSize - ptrs[i];
-    size_t      cl     = strnlen(cur, maxCur);     // BOUNDED strlen
-
-    if (cl >= maxCur) {                            // unterminated entry!
-      LOG_ERR("Snap: entry %u UNTERMINATED at offset %u",
-              (unsigned)i, (unsigned)ptrs[i]);
-      LOG_RAW("first32: ");
-      for (size_t k = 0; k < 32 && ptrs[i] + k < blocklistSize; k++)
-        LOG_RAW("%02x ", cur[k]);
-      LOG_RAW("\n");
-      ok = false;
-      break;
-    }
-
-    size_t ml = 0;
-    while (ml < cl && ml < prevLen && ml < 255 && cur[ml] == prev[ml]) {
-      ml++;
-    }
-    size_t sl = cl - ml;
-    if (sl > 255) { 
-      ml -= (sl - 255); 
-      sl = 255; 
-    }
-
+    const char* cur = storage + ptrs[i];
+    size_t cl = strnlen(cur, blocklistSize - ptrs[i]); // verified in pass 1, list unchanged since (downloading)
+    size_t ml, sl;
+    snapSplit(prev, prevLen, cur, cl, ml, sl);
     uint8_t lens[2] = { (uint8_t)ml, (uint8_t)sl };
-    crc = crc32_upd(crc, lens, 2);
-    encBytes += 2;
-
-    // Buffer management for lengths
-    if (bufIdx + 2 > sizeof(buf)) {
-      if (!flushBuffer()) { ok = false; break; }
-    }
-    buf[bufIdx++] = lens[0];
-    buf[bufIdx++] = lens[1];
-
-    // Buffer management for suffix strings
-    if (sl > 0) {
-      crc = crc32_upd(crc, (const uint8_t*)(cur + ml), sl);
-      encBytes += sl;
-
-      size_t remainingSl = sl;
-      size_t srcOffset = 0;
-      while (remainingSl > 0) {
-        if (bufIdx >= sizeof(buf)) {
-          if (!flushBuffer()) { ok = false; break; }
-        }
-        size_t chunk = sizeof(buf) - bufIdx;
-        if (chunk > remainingSl) chunk = remainingSl;
-
-        memcpy(buf + bufIdx, cur + ml + srcOffset, chunk);
-        bufIdx += chunk;
-        srcOffset += chunk;
-        remainingSl -= chunk;
-      }
-      if (!ok) break;
-    }
-
-    nameBytes  += cl;
-    matchBytes += ml;
+    ok = put(lens, 2) && (!sl || put((const uint8_t*)cur + ml, sl));
     prev = cur;
     prevLen = cl;
   }
-
-  // Flush remaining encoded data bytes
-  if (ok && !flushBuffer()) ok = false;
-
-  // Finalize serialization by appending trailing CRC32
-  if (ok) {
-    uint32_t finalCrc = crc32_end(crc);
-    if (f.write((uint8_t*)&finalCrc, sizeof(finalCrc)) != sizeof(finalCrc)) {
-      ok = false;
-    } else {
-      encBytes += sizeof(finalCrc);
-    }
-  }
-
+  if (ok) ok = flushBuffer() && f.write((uint8_t*)&finalCrc, sizeof(finalCrc)) == sizeof(finalCrc);
   f.close();
 
   if (!ok) {
-    LOG_ERR("Snap WRITE FAILED or corrupted. Cleaning up temporary files.");
+    LOG_ERR("Snap WRITE FAILED. Cleaning up temporary files.");
     STORAGE.remove(tmpPath);
     return;
   }
@@ -857,13 +883,12 @@ static void saveSnapshot() {
     return;
   }
 
-  uint32_t t1 = millis();
   LOG_INF("Snap SAVED: %u items, %uKB raw -> %uKB enc (%u%%) in %ums",
           (unsigned)itemsLoaded,
           (unsigned)(blocklistSize / 1024),
           (unsigned)((encBytes + sizeof(h)) / 1024),
           (unsigned)((encBytes + sizeof(h)) * 100 / (blocklistSize ? blocklistSize : 1)),
-          (unsigned)(t1 - t0));
+          (unsigned)(millis() - t0));
 }
 
 static void resetBlocklistStorage();
@@ -873,10 +898,11 @@ static void resetBlocklistStorage();
  * entries, then verified against the stored item count. */
 static bool loadSnapshot() {
   File f = STORAGE.open(SNAP_PATH, FILE_READ);
-  if (!f) { 
-    LOG_INF("No snapshot yet (%s)", SNAP_PATH); 
-    return false; 
+  if (!f) {
+    LOG_INF("No snapshot yet (%s)", SNAP_PATH);
+    return false;
   }
+  time_t snapTime = f.getLastWrite(); // local change: age of the saved list (0 / 1970 if unknown)
 
   SnapHdr h;
   if (f.read((uint8_t*)&h, sizeof(h)) != sizeof(h)) {
@@ -904,6 +930,8 @@ static bool loadSnapshot() {
   blLock();
   blocklistReady = false;
   lastBlockedDomain[0] = 0;
+  itemsLoaded = 0; // local change: web UI checks search [0, itemsLoaded) while the table is rebuilt
+  pendingItems = 0;
   blUnlock();
 
   memset(ptrs, 0, (maxDomains + 2) * sizeof(uint32_t));
@@ -953,12 +981,14 @@ static bool loadSnapshot() {
     size_t ml = lens[0], sl = lens[1];
 
     ptrs[idx] = pos;
+    // local change: bounds check for every entry (was only when sl > 0, so prefix-only entries of a
+    // corrupt file could write past the arena before the CRC check at the end)
+    if (pos + ml + sl + 1 > h.blsize) { ok = false; break; }
     if (ml) {                                   // shared prefix from neighbour
       if (!havePrev || ml > strlen(storage + prevPtr)) { ok = false; break; }
       memcpy(storage + pos, storage + prevPtr, ml);
     }
     if (sl) {
-      if (pos + ml + sl + 1 > storageSize) { ok = false; break; }
       if (!readBufferedBytes((uint8_t*)storage + pos + ml, sl)) { ok = false; break; }
       crc = crc32_upd(crc, (const uint8_t*)storage + pos + ml, sl);
     }
@@ -993,10 +1023,10 @@ static bool loadSnapshot() {
   blocklistSize = h.blsize;  
   itemsLoaded = h.items;
   pendingItems = itemsLoaded;
-  blockCnt = h.blockCnt;     
-  allowCnt = h.allowCnt; 
+  // local change: query counters are not restored - they jumped back to the snapshot's values
   duplicates = h.duplicates;
   lastLoadMs = millis();
+  lastLoadEpoch = snapTime;
   startupFailure[0] = 0;
   lastBlockedDomain[0] = 0;
   blocklistReady = true;
@@ -1012,8 +1042,14 @@ static void resetBlocklistStorage() {
   blLock();
   blocklistReady = false;
   lastBlockedDomain[0] = 0;
+  itemsLoaded = 0;
+  pendingItems = 0;
+  blUnlock();
+  // local change: the ~7 MB clear runs outside the lock (it stalled every DNS query ~0.1 s);
+  // lookups skip the list while it is not ready
   memset(ptrs, 0, (maxDomains + 2) * sizeof(uint32_t));
   memset(storage, 0, storageSize);  // ← FULL WIPE (was: maxDomLen + 8)
+  blLock();
   // prime domain storage for binary search to prevent pointer 0 being returned
   memcpy(storage, "!", 1); // always first so ptrs[0] = 0
   blocklistSize = 2;
@@ -1025,96 +1061,94 @@ static void resetBlocklistStorage() {
 }
 
 static bool loadBlockList(const char* reason) {
-  bool res = false;
-  bool restored = false;
-  if (!downloading) {
-    downloading = true;
-    duplicates = 0;
-    updateConfigVect("loadProg", "0.0%");
-    LOG_INF("%s load of latest blocklist", reason);
+  // local change: runs only from doAppPing() (statusCheckTask); DNS keeps answering throughout,
+  // from the previous list until the rebuild starts, then unfiltered for the download + sort
+  if (downloading) {
+    LOG_WRN("Ignore request as download in progress");
+    return false;
+  }
+  if (!storage || !ptrs) return false;
+  if (!fileURL[0]) {
+    LOG_ALT("Enter blocklist URL on web page ...");
+    downloadPending = false;
+    return false;
+  }
+  if (!timeSynchronized && useSecure) {
+    LOG_WRN("%s load postponed until the clock is set (needed to check certificates)", reason);
+    downloadPending = true;
+    return false;
+  }
+  downloading = true;
+  stopLoad = false;      // local change: a Stop pressed earlier no longer cancels this load
+  remoteServerReset();   // local change: TLS failure counter was never reset, 5 failures blocked all loads
+  duplicates = 0;
+  setProg("0.0%");
+  LOG_INF("%s load of latest blocklist", reason);
 
-    /* instant restore needs neither WiFi nor valid clock */
-    if (!strcmp(reason, "Initial") || !strcmp(reason, "Scheduled")) {
-      if (useSnap) restored = loadSnapshot();
-      if (restored) updateConfigVect("loadProg", "From Flash");   // honest UI state
-    }
-
-    /* REPLACE semantics: a successful full download rebuilds the list from scratch
-     * Rollback safety: the previous generation lives in the flash snapshot.
-     * Without a snapshot (very first ever run or not enabled), fall back to merge-mode */
-    bool canReplace = restored || (useSnap && STORAGE.exists(SNAP_PATH));
-    setLamp(DevStatus::DOWNLOAD); //Change Status LED
-    if (timeSynchronized || !useSecure) {
-      if (canReplace && itemsLoaded > 2) resetBlocklistStorage(); // fresh build, not merge
-      forcedReload = false;                       // local change: download attempted
-      res = downloadBlockList();
-      if (!res && (canReplace || itemsLoaded <= 2)) resetBlocklistStorage();
-      if (res) {
-        setLamp(DevStatus::READY); //Change Status LED
-        lastLoadMs = millis();
-        startupFailure[0] = 0;
-        if (useSnap) saveSnapshot(); // new generation persisted
-      } else if (canReplace) {
-        /* rebuild failed - reinstate previous generation from flash */
-        resetBlocklistStorage();
-        if (useSnap) restored = loadSnapshot();
-        setLamp(DevStatus::OFFLINE); //Change Status LED
-        if (itemsLoaded <= 2) {
-          if (netMode == 0 && !ST_SSID[0])
-            LOG_ALT("First-time setup: set router SSID/Password in Network Settings");
-          else {
-            snprintf(startupFailure, SF_LEN, STARTUP_FAIL "Blocklist URL %s failed to load", fileURL);
-            setLamp(DevStatus::FAILURE); //Change Status LED
-            LOG_WRN("%s", startupFailure);
-          }
-        } else {
-          LOG_WRN("%s load failed - serving previous %lu-domain list", reason, itemsLoaded - 2);
-        }
-      } else if (itemsLoaded <= 2) {
-        // snapshot not enabled / available
-        if (netMode == 0 && !ST_SSID[0]) {
-          LOG_ALT("First-time setup: set router SSID/Password in Network Settings");
-        } else {
-          snprintf(startupFailure, SF_LEN, STARTUP_FAIL "Blocklist URL %s failed to load", fileURL);
-          LOG_WRN("%s", startupFailure);
-        }
-      } else {
-        LOG_WRN("%s load failed - keeping existing %lu-domain blocklist (merge mode)", reason, itemsLoaded - 2);
+  /* REPLACE semantics: a successful full download rebuilds the list from scratch
+   * Rollback safety: the previous generation lives in the flash snapshot.
+   * Without a snapshot (very first ever run or not enabled), fall back to merge-mode */
+  bool canReplace = useSnap && STORAGE.exists(SNAP_PATH);
+  setLamp(DevStatus::DOWNLOAD); //Change Status LED
+  if (canReplace && itemsLoaded > 2) resetBlocklistStorage(); // fresh build, not merge
+  bool res = downloadBlockList();
+  if (res) {
+    setLamp(DevStatus::READY); //Change Status LED
+    lastLoadMs = millis();
+    lastLoadEpoch = getEpoch();
+    startupFailure[0] = 0;
+    downloadPending = false;
+    if (useSnap) saveSnapshot(); // new generation persisted (skipped if unchanged)
+  } else {
+    if (canReplace) {
+      /* rebuild failed - reinstate previous generation from flash */
+      resetBlocklistStorage();
+      if (useSnap) loadSnapshot();
+    } else if (itemsLoaded <= 2) resetBlocklistStorage();
+    setLamp(DevStatus::OFFLINE); //Change Status LED
+    if (itemsLoaded <= 2) {
+      if (netMode == 0 && !ST_SSID[0])
+        LOG_ALT("First-time setup: set router SSID/Password in Network Settings");
+      else {
+        snprintf(startupFailure, SF_LEN, STARTUP_FAIL "Blocklist URL %s failed to load", fileURL);
+        setLamp(DevStatus::FAILURE); //Change Status LED
+        LOG_WRN("%s", startupFailure);
       }
-      loadCustom();  // apply user provided rules either way
-    } else {
-      bool unconfiguredWifi = (netMode == 0 && !ST_SSID[0]);
-      LOG_WRN("Network/time not ready (%s)", unconfiguredWifi ? "unconfigured" : (netIsConnected() ? "clock" : (netMode > 0 ? "ethernet" : "wifi")));
-      if (unconfiguredWifi) setLamp(DevStatus::AP_MODE); // prepDNS re-asserts anyway
-      else if (itemsLoaded > 2) setLamp(DevStatus::OFFLINE);   // cached list serving
-      else setLamp(DevStatus::FAILURE);
+    } else LOG_WRN("%s load failed - serving previous %lu-domain list", reason, (unsigned long)(itemsLoaded - 2));
+    if (!stopLoad) {
+      // local change: retry - soon while nothing is blocked, hourly while the old list serves
+      uint32_t mins = itemsLoaded > 2 ? 60 : 10;
+      downloadPending = true;
+      retryAtMs = millis() + mins * 60 * 1000;
+      LOG_INF("Blocklist download retry in %lu min", (unsigned long)mins);
+      setProg(itemsLoaded > 2 ? "Failed, using saved list" : "Failed");
     }
-    downloading = false;
-  } else LOG_WRN("Ignore request as download in progress");
+  }
+  loadCustom();  // apply user provided rules either way
+  downloading = false;
   return res;
 }
 
 bool appSetup() {
   if (!blMutex) blMutex = xSemaphoreCreateMutex();
-  forcedReload = (reloadRequest == RELOAD_MAGIC); // local change
-  reloadRequest = 0;
-  while (!fileURL[0]) {
-    LOG_ALT("Enter blocklist URL on web page ...");
-    delay(30000); // wait for file URL to be entered
-  }
   ptrs = (uint32_t*)ps_calloc((maxDomains + 2), sizeof(uint32_t)); // for sorted pointers
   dnsCacheInit(); // local change: DNS cache + pending table in PSRAM before blocklist takes the rest
-  storageSize = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) - minMemory;
+  size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+  storageSize = largest > minMemory ? largest - minMemory : 0;
   if (!ptrs || storageSize < ONEMEG * 3) {
     snprintf(startupFailure, SF_LEN, STARTUP_FAIL "Insufficient PSRAM - reduce maxDomains");
     LOG_ERR("%s", startupFailure);
+    prepDNS(); // local change: still forward DNS (unfiltered) rather than leave the LAN without DNS
+    appSetupDone = true;
     return false;
   }
   strcpy(fmtStorageSize, fmtSize(storageSize));
-  storage = (char*)ps_calloc(storageSize, sizeof(char));
+  storage = (char*)ps_malloc(storageSize); // zeroed by resetBlocklistStorage()
   if (!storage) {
     snprintf(startupFailure, SF_LEN, STARTUP_FAIL "Failed to allocate %s domain storage", fmtStorageSize);
     LOG_ERR("%s", startupFailure);
+    prepDNS();
+    appSetupDone = true;
     return false;
   }
   // ~28 bytes consumed per domain incl. pointer
@@ -1125,10 +1159,19 @@ bool appSetup() {
   updateConfigVect("allowCnt", "0");
   updateConfigVect("pauseLeft", "Off"); // local change: a reboot always resumes blocking
   if (netMode == 0 && !ST_SSID[0]) setLamp(DevStatus::AP_MODE);   // setup-needed state ASAP
-  loadBlockList("Initial"); // best effort - DNS starts regardless
-  if (netMode == 0 && !ST_SSID[0]) setLamp(DevStatus::AP_MODE); //Change Status LED
+  // local change: DNS first. It forwards (unfiltered) from here on; the saved list is restored
+  // in ~1 s and the download happens later from doAppPing(), never before DNS is up.
   prepDNS();
+  bool restored = useSnap && loadSnapshot();
+  if (restored) {
+    setProg("From Flash");
+    loadCustom();
+    setLamp(DevStatus::READY);
+  } else if (!fileURL[0]) LOG_ALT("Enter blocklist URL on web page ...");
+  downloadPending = !restored;
+  if (netMode == 0 && !ST_SSID[0]) setLamp(DevStatus::AP_MODE); //Change Status LED
   appSetupDone = true;
+  runStatusCheck(); // start the download now if network and clock allow
   return true;
 }
 
@@ -1145,11 +1188,31 @@ bool updateAppStatus(const char* variable, const char* value, bool fromUser) {
     updateConfigVect("blockCnt", cntStr);
     sprintf(cntStr, "%lu", allowCnt);
     updateConfigVect("allowCnt", cntStr);
+    // local change: one-line status for the main page
+    char st[100], when[32] = "";
+    unsigned long doms = itemsLoaded > 2 ? itemsLoaded - 2 : 0;
+    if (lastLoadEpoch > 1600000000) strftime(when, sizeof(when), " · updated %d-%m %H:%M", localtime(&lastLoadEpoch));
+    if (downloading) snprintf(st, sizeof(st), "Updating blocklist %s", progText);
+    else if (!adBlockOn) snprintf(st, sizeof(st), "OFF · %lu domains%s", doms, when);
+    else if (blockingPaused()) {
+      time_t until = getEpoch() + (time_t)((pauseUntilMs - millis()) / 1000);
+      char untilStr[8];
+      strftime(untilStr, sizeof(untilStr), "%H:%M", localtime(&until));
+      snprintf(st, sizeof(st), "PAUSED until %s · %lu domains%s", untilStr, doms, when);
+    }
+    else if (!doms) snprintf(st, sizeof(st), "No blocklist loaded%s", downloadPending ? ", download pending" : "");
+    else snprintf(st, sizeof(st), "Blocking · %lu domains%s", doms, when);
+    updateConfigVect("blStatus", st);
   }
   else if (!strcmp(variable, "fileURLc")) strncpy(fileURL, value, IN_FILE_NAME_LEN - 1);
   else if (!strcmp(variable, "fileURL2")) strlcpy(fileURL2, value, sizeof(fileURL2)); // local change
   else if (!strcmp(variable, "fileURL3")) strlcpy(fileURL3, value, sizeof(fileURL3)); // local change
-  else if (!strcmp(variable, "maxDomains")) maxDomains = intVal * 1000;
+  else if (!strcmp(variable, "maxDomains")) {
+    // local change: the pointer table is sized once at boot - a live change overflowed it
+    size_t v = (size_t)constrain(intVal, 10, 1000) * 1000;
+    if (!ptrs) maxDomains = v;
+    else if (v != maxDomains) LOG_ALT("Max domains change applies after a restart");
+  }
   else if (!strcmp(variable, "minMemory")) minMemory = intVal * 1024;
   else if (!strcmp(variable, "maxDomLen")) maxDomLen = intVal;
   else if (!strcmp(variable, "showBL")) showBlockList(intVal); // not on web page
@@ -1157,8 +1220,11 @@ bool updateAppStatus(const char* variable, const char* value, bool fromUser) {
   else if (!strcmp(variable, "rebindOn")) rebindProtect = (bool)intVal; // local change
   else if (!strcmp(variable, "rebindOk")) strlcpy(rebindAllow, value, sizeof(rebindAllow)); // local change
   else if (fromUser && !strcmp(variable, "xStop")) {
-    stopLoad = true;
-    ACTION_RESULT("Blocklist load being stopped");
+    if (!downloading) ACTION_RESULT("No blocklist download in progress"); // local change: was left set
+    else {
+      stopLoad = true;
+      ACTION_RESULT("Blocklist load being stopped");
+    }
   }
   // add user supplied domain name to blocklist unless a duplicate or invalid
   else if (fromUser && !strcmp(variable, "uLoad")) checkDomain(value, true, false);
@@ -1166,19 +1232,24 @@ bool updateAppStatus(const char* variable, const char* value, bool fromUser) {
   else if (fromUser && !strcmp(variable, "vLoad")) checkDomain(value, false, true);
   // check if user supplied domain name in blocklist
   else if (fromUser && !strcmp(variable, "wLoad")) checkDomain(value, false, false);
-    else if (fromUser && !strcmp(variable, "zLoad")) {
-    stopLoad = false;
-    if (value[0]) {
-      if (strcmp(value, fileURL) != 0) {
-        /* genuinely new source: persist + controlled restart */
-        strncpy(fileURL, value, IN_FILE_NAME_LEN - 1);
-        fileURL[IN_FILE_NAME_LEN - 1] = 0;  // force NUL (hardening)
-        updateConfigVect("fileURLc", value);
-        updateStatus("save", "0");
+  else if (fromUser && !strcmp(variable, "zLoad")) {
+    // local change: reload in place in statusCheckTask - no restart, DNS keeps working
+    if (value[0] && strcmp(value, fileURL) != 0) {
+      if (strncmp(value, "https://", 8)) {
+        ACTION_RESULT("Blocklist URL must start with https://");
+        return res;
       }
-      reloadRequest = RELOAD_MAGIC;            // local change: force download after restart
-      doRestart("Reload blocklist request");
-    } 
+      /* genuinely new source: persist */
+      strlcpy(fileURL, value, sizeof(fileURL));
+      updateConfigVect("fileURLc", value);
+      updateStatus("save", "0");
+    }
+    if (downloading) ACTION_RESULT("Blocklist download already in progress");
+    else {
+      reloadRequested = true;
+      runStatusCheck();
+      ACTION_RESULT("Reloading blocklist, DNS keeps working");
+    }
   }
   else if (fromUser && !strcmp(variable, "zzCustom")) {
     STORAGE.remove(CUSTOM_FILE_PATH);
@@ -1203,7 +1274,13 @@ bool updateAppStatus(const char* variable, const char* value, bool fromUser) {
     }
   }
   else if (!strcmp(variable, "zzzAdblockOn")) {
+    bool was = adBlockOn;
     adBlockOn = (bool)intVal;
+    if (fromUser && was != adBlockOn) {
+      // local change: persist at once, it was lost on the next restart unless something else saved
+      updateConfigVect(variable, value);
+      updateStatus("save", "0");
+    }
     if (adBlockOn) LOG_ALT("Ad blocking enabled");
     else LOG_WRN("Ad blocking disabled");
   }
@@ -1254,6 +1331,27 @@ char* buildAppJsonString(bool filter) {
 }
 
 esp_err_t appSpecificWebHandler(httpd_req_t *req, const char* variable, const char* value) {
+  if (!strcmp(variable, "recent")) {
+    // local change: recently blocked names, newest first, "HH:MM:SS name" per line
+    char out[RECENT_MAX * 76 + 1];
+    size_t n = 0;
+    out[0] = 0;
+    blLock();
+    for (int i = 0; i < RECENT_MAX && n < sizeof(out) - 1; i++) {
+      int k = (recentHead + RECENT_MAX - 1 - i) % RECENT_MAX;
+      if (!recentName[k][0]) break;
+      struct tm tmv;
+      localtime_r(&recentTime[k], &tmv);
+      int w = snprintf(out + n, sizeof(out) - n, "%02d:%02d:%02d %s\n", tmv.tm_hour, tmv.tm_min, tmv.tm_sec, recentName[k]);
+      if (w < 0) break;
+      n = std::min(n + (size_t)w, sizeof(out) - 1);
+    }
+    blUnlock();
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_send(req, out, n);
+    return ESP_OK;
+  }
   return ESP_FAIL;
 }
 
@@ -1271,16 +1369,33 @@ bool appDataFiles() {
 }
 
 void doAppPing(bool timeSynced) {
-  static bool timeSyncRetryDone = false;
+  // runs in statusCheckTask on every ping / NTP sync / runStatusCheck(); all downloads start here
   if (pauseShown && !blockingPaused()) {      // local change: timed pause ended
     pauseShown = false;
     updateConfigVect("pauseLeft", "Off");
     LOG_ALT("Ad blocking pause ended, blocking again");
   }
-  if (timeSynced && !timeSyncRetryDone) {
-    timeSyncRetryDone = true;
-    if (!lastLoadMs || forcedReload) loadBlockList("Retry"); // local change: forced after user Reload
-  } else if (checkAlarm() && fileURL[0]) loadBlockList("Scheduled");
+  if (reloadRequested) {
+    reloadRequested = false;
+    loadBlockList("Reload");
+    return;
+  }
+  if (checkAlarm() && fileURL[0]) {
+    loadBlockList("Scheduled");
+    return;
+  }
+  // a saved list restored at boot that is over a day old (device was off) gets refreshed
+  static bool ageChecked = false;
+  if (!ageChecked && timeSynced && !downloadPending && lastLoadEpoch > 1600000000) {
+    ageChecked = true;
+    if (getEpoch() - lastLoadEpoch > 26 * 3600) {
+      LOG_INF("Saved blocklist is over a day old, refreshing");
+      downloadPending = true;
+    }
+  }
+  if (downloadPending && fileURL[0] && netIsConnected() && (timeSynced || !useSecure)
+      && (int32_t)(millis() - retryAtMs) >= 0)
+    loadBlockList(lastLoadMs ? "Retry" : "Initial");
 }
 
 void OTAprereq() {
@@ -1295,23 +1410,23 @@ ST_Pass~~0~T~Wifi SSID Password
 ST_ip~~0~T~Device static IP address
 ST_gw~~0~T~Gateway IP address
 ST_sn~255.255.255.0~0~T~Network Subnet
-ST_ns1~1.1.1.1~0~T~Main DNS server
-ST_ns2~1.0.0.1~0~T~Alt DNS server
-AP_Pass~~0~T~AP Mode Wifi Password
+ST_ns1~1.1.1.1~0~T~Upstream DNS server 1 (allowed queries go here)
+ST_ns2~1.0.0.1~0~T~Upstream DNS server 2
+AP_Pass~~0~T~Hotspot password (8+ chars, needed for fallback hotspot)
 AP_ip~~0~T~AP Mode IP Address (Blank=192.168.4.1)
 AP_sn~~0~T~AP Mode Subnet
 AP_gw~~0~T~AP Mode Gateway
-useHttps~0~0~C~Enable HTTPS connection to app
-useSecure~0~0~C~Must check remote server certificates
-allowAP~1~0~C~Enable AP Mode If Fail to Connect SSID
+useHttps~0~99~C~Enable HTTPS connection to app
+useSecure~1~0~C~Verify HTTPS certificates (blocklist download)
+allowAP~1~0~C~Start hotspot if network fails (needs hotspot password)
 timezone~CET-1CEST,M3.5.0,M10.5.0/3~1~T~Timezone string: tinyurl.com/TZstring
 logType~0~99~N~Output log selection
-Auth_Name~~0~T~Admin user name for WebPage
-Auth_Pass~~0~T~Admin password for WebPage
+Auth_Name~~0~T~Web page user name (optional)
+Auth_Pass~~0~T~Web page password (optional, recommended)
 formatIfMountFailed~0~1~C~Format File System on Failure
-wifiTimeoutSecs~30~0~N~WiFi connect timeout (secs)
-usePing~1~0~C~Use ping
-alarmHour~4~1~N~Hour of Day when Run Blocklist Update
+wifiTimeoutSecs~30~0~N~Network check interval (secs)
+usePing~1~0~C~Restart network if router stops answering ping
+alarmHour~4~1~N~Daily blocklist update hour (0-23)
 )~"
 // local change: snapshot on by default (16MB partitions.csv); also serves the list at boot while
 // a certificate-checked download waits for NTP. saveSnapshot() skips with a warning if flash is short.
@@ -1321,11 +1436,12 @@ alarmHour~4~1~N~Hour of Day when Run Blocklist Update
 "fileURL2~~1~T~Extra blocklist URL 2 (optional, merged)\n"
 "fileURL3~~1~T~Extra blocklist URL 3 (optional, merged)\n"
 R"~(
-maxDomains~200~1~N~Max number of domains (* 1000)
+maxDomains~200~1~N~Max domains in thousands (applies after restart)
 minMemory~128~1~N~Minimum free memory (KB)
 maxDomLen~100~1~N~Max length of domain name
-allowCnt~0~2~D~Allowed domains
-blockCnt~0~2~D~Blocked domains
+allowCnt~0~2~D~Allowed queries (since restart)
+blockCnt~0~2~D~Blocked queries (since restart)
+blStatus~~2~D~Status
 fileURLc~https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts~2~D~Current URL for blocklist file
 fileURLn~~2~X~Enter new URL for blocklist file or domain
 loadProg~0~2~D~Blocklist download progress
@@ -1336,10 +1452,10 @@ loadProg~0~2~D~Blocklist download progress
 "netMode~0~3~S:WiFi:Ethernet:Eth+AP~Network interface selection\n"
 #endif
 R"~(
-wLoad~Check Domain~2~A~Check if domain name is blocked
-uLoad~Add Domain~2~A~Add to blocklist
-vLoad~Del Domain~2~A~Delete from blocklist
-zLoad~Reload~2~A~Reload Blocklist
+wLoad~Check~2~A~Check if domain name is blocked
+uLoad~Block~2~A~Add to blocklist
+vLoad~Unblock~2~A~Remove from blocklist (allow)
+zLoad~Reload~2~A~Reload blocklist now (DNS keeps working)
 xStop~Stop Load~2~A~Stop Blocklist Load
 zzCustom~Clear~2~A~Clear custom blocklist
 zzzAdblockOn~1~2~C~Enable AdBlocker
@@ -1351,7 +1467,7 @@ ethSclk~-1~3~N~Ethernet SPI clock pin
 ethMiso~-1~3~N~Ethernet SPI MISO pin
 ethMosi~-1~3~N~Ethernet SPI MOSI pin
 lampPin~0~1~N~Led status pin
-lampActiveHi~0~1~C~Led Led active on Lo or Hi
-lampType~0~1~C~Simple or WS2812 Led 
+lampActiveHi~0~1~C~LED active high
+lampType~0~1~C~LED is WS2812
 lampLevel~2~1~R:0:4:1~Led brightness (0 off)
 )~";
