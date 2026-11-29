@@ -35,6 +35,10 @@ Version 4.0 includes
 
 ### Blocklists
 * **Up to three blocklist URLs** (main list plus two extra lists under **Edit Config > Settings**), merged and deduplicated.
+* **Subdomains are blocked too**: a listed domain also blocks every name below it, as in the adblock lists of Pi-hole and AdGuard Home. Most current lists (Hagezi, OISD, AdGuard) rely on this: they list `googlesyndication.com`, not every server under it. With exact matching only, these lists blocked a third to two thirds less.
+* **More list formats**: hosts, adblock (`||name^`), plain domain lists and `*.name` wildcard lists. Exceptions in a list (`@@||name^`, `$badfilter`) are respected; rules a DNS server cannot apply (paths, patterns, other options) are skipped.
+* **Unblock below a listed domain**: unblocking `pagead2.googlesyndication.com` adds an exception while the rest of `googlesyndication.com` stays blocked. **Check** shows which entry blocks a name.
+* **Lists that do not fit** are cut off at the domain limit or when memory is full, and the page says so (`Limit reached, list 2 cut off`); later extra lists are skipped. Blocklist memory is reserved once at boot, so a list that is too big cannot crash the device.
 * **Timed pause**: 5 min, 30 min or 2 hours, then blocking resumes by itself.
 * **Flash snapshot on by default**: after a restart the list is back within about a second, without downloading. An unchanged list is not written to flash again.
 * **Reload without restart**: DNS keeps answering while a new list downloads.
@@ -80,20 +84,21 @@ WiFi hop: the router's own DNS, measured the same way, answers in 2.7 ms.
 | Not cached, forwarded to 1.1.1.1 (median) | 14 ms | 19 ms |
 | Sustained queries per second | ≥ 800 (limit of the test client) | ≥ 800 |
 | Burst of simultaneous queries, all answered | 120 of 120 | 40 of 40 |
-| Blocklist check on the device | 60 – 140 µs | 60 – 140 µs |
+| Blocklist check on the device (the name and each parent domain) | 60 – 220 µs | 60 – 220 µs |
 
 | Start-up and blocklist | |
 |---|---|
 | DNS answering after a restart (Ethernet) | about 4 s (link and DHCP take most of it) |
 | Saved list restored from flash | 0.5 s after DNS starts (1.1 MB snapshot) |
 | Download and parse StevenBlack hosts (2.4 MB) | 6 s, then 1.2 s to sort |
+| Download and parse Hagezi Normal (4.2 MB, 180,098 domains) | 10 s, then 3.1 s to sort; 3.5 MB of 6.2 MB |
 | Two lists merged (StevenBlack + Hagezi Light) | 133,392 domains, 3.2 MB of 6.2 MB |
 | DNS during a reload or snapshot save | keeps answering (168 of 168 queries in a test) |
 | Saving the snapshot | skipped when the list is unchanged; otherwise 14 s for 58k domains, written slowly on purpose so DNS stays responsive |
 
 | Memory and size | |
 |---|---|
-| Blocklist capacity | 6.2 MB PSRAM, about 230,000 domains (limit 200,000 by default) |
+| Blocklist capacity | 6.2 MB PSRAM; limit 200,000 domains by default. With **Max domains** at 300, memory holds about 288,000 domains (5.9 MB) |
 | DNS cache | 1,024 answers, 516 KB PSRAM |
 | Free internal RAM while running | about 200 KB |
 | Firmware | 1.76 MB, 52% of an OTA slot, including 25 KB of compressed web pages |
@@ -101,8 +106,10 @@ WiFi hop: the router's own DNS, measured the same way, answers in 2.7 ms.
 ## Requirements
 
 ESP32_AdBlocker is an Arduino sketch. The ESP32 module needs PSRAM: 
-* ESP32-S3 with 8MB PSRAM can host a currently sized blocklist (about 230,000 domains). See [Performance](#performance).
-* ESP32 with 4MB PSRAM may truncate a currently sized blocklist. Blocklist checks take <100 micro seconds.
+* ESP32-S3 with 8MB PSRAM can host a currently sized blocklist (up to about 288,000 domains with **Max domains** set to 300). See [Performance](#performance).
+* ESP32 with 4MB PSRAM may truncate a currently sized blocklist. Blocklist checks take well under a millisecond.
+
+The blocklist is kept in PSRAM, not in flash: every DNS query searches it, which needs fast random access. The free space in the firmware partition is reserved for over-the-air updates, and the flash file system only holds a compressed copy of the list for a fast start.
 
 ## Operation
 
@@ -119,12 +126,25 @@ ESP32_AdBlocker is an Arduino sketch. The ESP32 module needs PSRAM:
 
 After power up the saved blocklist is restored from flash and DNS answers within seconds. On the very first start, or when the saved list is more than a day old, the blocklist is downloaded as soon as the clock is set (needed to check the server certificate). Progress is shown on the web page.
 
-The main blocklist and up to two extra lists are merged. Lists must be in HOSTS format or Adblock format (only plain domain entries are used; a listed domain is matched exactly, apart from a leading `www.`). For example https://github.com/StevenBlack/hosts provides suitable files. Lists are downloaded again every day at the configured hour. You can also block or unblock individual domains; these are kept in a custom list and applied after every reload.
+The main blocklist and up to two extra lists are merged. Lists can be in hosts, adblock (`||name^`), plain domain or `*.name` format; a listed domain also blocks its subdomains. Lists are downloaded again every day at the configured hour. You can also block or unblock individual domains; these are kept in a custom list and applied after every reload.
+
+Popular lists, with the number of domains this firmware loaded from each (November 2026):
+
+| List | Domains | URL |
+|---|---|---|
+| [StevenBlack](https://github.com/StevenBlack/hosts) (default) | 58,000 | `https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` |
+| [Hagezi](https://github.com/hagezi/dns-blocklists) Light | 81,000 | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt` |
+| Hagezi Normal (a good choice for most homes) | 180,000 | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/multi.txt` |
+| Hagezi Pro | 231,000 | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt` (set **Max domains** to 300) |
+| [OISD](https://oisd.nl) small / big | 64,000 / 219,000 | `https://small.oisd.nl/`, `https://big.oisd.nl/` (big: set **Max domains** to 300) |
+| [AdGuard DNS filter](https://github.com/AdguardTeam/AdGuardSDNSFilter) | 195,000 | `https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt` |
+
+A DNS blocker cannot remove ads that come from the same servers as the content itself, such as YouTube video ads or sponsored posts on Facebook and Instagram. Blocking those servers would break the site. Use an ad-blocking browser extension, such as uBlock Origin in Firefox, for those.
 
 The main page shows:
 * **Status line**: whether blocking is active, paused or off, the number of domains and when the list was last updated.
 * **Statistics**: allowed and blocked queries since the last restart, and the most recently blocked names.
-* **Check or change a domain**: enter a domain and press **Check**, **Block** (not added if a duplicate or not resolvable) or **Unblock**.
+* **Check or change a domain**: enter a domain and press **Check**, **Block** (not added if already blocked, also through a parent domain, or not resolvable) or **Unblock**.
 * **Blocklist**: the current list URL and download progress. **Reload blocklist** downloads the lists again; to switch to another list, enter its `https://` URL in the domain field first. **Stop download** cancels a running download and keeps the previous list.
 * **Custom domains**: view or clear your own blocks and unblocks.
 * **Enable AdBlocker**: switch blocking on or off (kept after a restart).

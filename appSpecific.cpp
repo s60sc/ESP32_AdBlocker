@@ -29,6 +29,7 @@ static bool downloadPending = false;           // boot / retry download still to
 static uint32_t retryAtMs = 0;                 // earliest retry after a failed download
 static time_t lastLoadEpoch = 0;               // when the active list was downloaded (0 = unknown)
 static uint8_t listNum = 0, listTotal = 0;     // progress "1/2 45%" with extra lists
+static uint8_t truncatedList = 0;              // list that hit the memory / domain limit (shown in progress)
 static uint32_t parsedDomains = 0;             // domains found in the current download
 #define MIN_LIST_DOMAINS 10                    // fewer = not a blocklist (error / captive page)
 static char progText[32] = "";
@@ -105,10 +106,78 @@ static size_t formatDomain(char* domName) {
   return domLen - wwwOffset;
 }
 
+/* local change: an entry blocks the name and all its subdomains, as "||name^" does in the adblock
+ * lists of Pi-hole and AdGuard Home. Most current lists (Hagezi, OISD, AdGuard) are written that
+ * way: they list doubleclick.net, not every host below it. Entries "@name" are exceptions (a list's
+ * "@@||name^" rules and the user's Unblock); they sort together, between digits and letters. */
+static uint32_t allowEntries = 0;              // number of "@" entries in [0, itemsLoaded)
+
+static uint32_t lowerBound(const char* s) {
+  uint32_t first = 0, last = itemsLoaded;
+  while (first < last) {
+    uint32_t mid = (first + last) / 2;
+    if (strcmp(storage + ptrs[mid], s) < 0) first = mid + 1;
+    else last = mid;
+  }
+  return first;
+}
+
+static void countExceptions() {
+  // caller holds blLock or is the only writer
+  allowEntries = itemsLoaded ? lowerBound("A") - lowerBound("@") : 0;
+}
+
+static bool validDomain(const char* d) {
+  // a host name after formatDomain(): letters, digits, '-', '_' and dots, at least one dot, no
+  // empty label, not an IP address. Rejects adblock patterns (*), paths and other rule syntax,
+  // which were stored before as names that never match anything
+  bool dot = false, alpha = false;
+  if (!*d || *d == '.') return false;
+  for (const char* p = d; *p; p++) {
+    char c = *p;
+    if (c == '.') {
+      if (p[1] == '.' || p[1] == 0) return false;
+      dot = true;
+    } else if ((c >= 'a' && c <= 'z') || c == '-' || c == '_') alpha = true;
+    else if (c < '0' || c > '9') return false;
+  }
+  return dot && alpha;
+}
+
+static int8_t matchDomain(const char* name, char* rule = nullptr, size_t ruleLen = 0) {
+  // check the name, then each parent down to (not including) the top-level domain; the most
+  // specific entry decides. Returns 1 blocked, -1 allowed by an exception, 0 not listed.
+  // rule receives the matching entry, without "@". Caller holds blLock.
+  char buf[IN_FILE_NAME_LEN + 1];
+  size_t n = strlen(name);
+  if (n == 0 || n >= IN_FILE_NAME_LEN) return 0;
+  buf[0] = '@';
+  memcpy(buf + 1, name, n + 1);
+  char* level = buf + 1;
+  while (true) {
+    int8_t res = 0;
+    if (allowEntries) {
+      char save = level[-1];                     // '.' before this level (or the '@' at buf[0])
+      level[-1] = '@';
+      if (binarySearch(level - 1, false)) res = -1;
+      level[-1] = save;
+    }
+    if (!res && binarySearch(level, false)) res = 1;
+    if (res) {
+      if (rule) strlcpy(rule, level, ruleLen);
+      return res;
+    }
+    char* dot = strchr(level, '.');
+    if (!dot || !strchr(dot + 1, '.')) return 0; // next level would be the TLD alone
+    level = dot + 1;
+  }
+}
+
 static void removeDomainAt(uint32_t idx) {
   // local change: remove a sorted entry (caller holds blLock). Deleting used to blank the name in
   // place, which left "" inside the sorted table and made binary search miss neighbouring domains.
   if (idx < 2 || idx >= itemsLoaded) return;   // 0 and 1 are the "!" and "#" sentinels
+  if (storage[ptrs[idx]] == '@' && allowEntries) allowEntries--;
   memmove(&ptrs[idx], &ptrs[idx + 1], (itemsLoaded - idx) * sizeof(uint32_t)); // incl. trailing sentinel
   itemsLoaded--;
   pendingItems = itemsLoaded;
@@ -153,6 +222,8 @@ static void addDomain(uint32_t ptr, const char* domainStr, size_t domLen) {
   itemsLoaded++;
   ptrs[itemsLoaded] = blocklistSize;
   pendingItems = itemsLoaded;
+  if (domainStr[0] == '@') allowEntries++;
+  lastBlockedDomain[0] = 0; // a new exception can unblock the cached name
 }
 
 /* Bulk load: downloaded domains are appended unsorted after the sorted prefix [0, itemsLoaded),
@@ -243,6 +314,7 @@ static void finalizeBlocklist(bool forSpace = false) {
   blLock();
   pendingItems = u;
   itemsLoaded = u;
+  countExceptions();
   lastBlockedDomain[0] = 0;
   blocklistReady = true;
   blUnlock();
@@ -292,7 +364,7 @@ bool isDomainBlocked(const char* domainName, bool* pausedHit) {
       // check if received domain name same as previous blocked domain to skip search
       blocked = (lastBlockedDomain[0] && !strcmp(lookupName, lastBlockedDomain))
                 ? true
-                : (bool)binarySearch(lookupName, false);
+                : matchDomain(lookupName) > 0; // local change: parents count too, see matchDomain()
       if (blocked) strlcpy(lastBlockedDomain, lookupName, sizeof(lastBlockedDomain));
     }
     blUnlock();
@@ -353,83 +425,167 @@ DnsResult checkBlocklist(const char* domainName, IPAddress& retIP) {
 
 #define ACTION_RESULT(fmt, ...) do { snprintf(lastActionResult, sizeof(lastActionResult), fmt, ##__VA_ARGS__); LOG_INF(fmt, ##__VA_ARGS__); } while (0) // local change: INF not ALT, reply already shows the alert
 
-static void checkDomain(const char* inName, bool doUpdate, bool doDelete) {
-  // check if user supplied domain name is present or update user supplied name
-  char domName[IN_FILE_NAME_LEN];
-  strncpy(domName, inName, sizeof(domName) - 1);
-  domName[sizeof(domName) - 1] = 0;
-
-  if (size_t domLen = formatDomain(domName); domLen > 0) {
-    if (domLen >= maxDomLen) ACTION_RESULT("Domain name %s is too long to process", domName);
-    else if (!blocklistReady || ((doUpdate || doDelete) && downloading)) ACTION_RESULT("Blocklist reload in progress, try again shortly");
-    else {
-      if (doUpdate) { // addition
-        blLock();
-        uint32_t blPtr = binarySearch(domName, true);
-        blUnlock();
-        if (blPtr) {
-          // resolve outside lock to avoid blocking DNS queries during network I/O
-          if (resolveDomain(domName) != IPAddress(0, 0, 0, 0)) {
-            bool added = false, reloading = false;
-            blLock();
-            if (blocklistReady && !downloading) {
-              blPtr = binarySearch(domName, true);
-              if (blPtr) {
-                addDomain(blPtr, domName, domLen);
-                added = true;
-              }
-            } else reloading = true;
-            blUnlock();
-            if (added) {
-              if (updateCustomFile(domName, false)) ACTION_RESULT("Domain name %s IS added to blocklist", domName);
-            } else if (reloading) ACTION_RESULT("Blocklist reload in progress, try again shortly");
-            else ACTION_RESULT("Domain name %s NOT added to blocklist as duplicate", domName);
-          } else ACTION_RESULT("Domain name %s NOT added to blocklist as not resolved", domName);
-        } else ACTION_RESULT("Domain name %s NOT added to blocklist as duplicate", domName);
-      } else {
-        // delete or just check
-        blLock();
-        uint32_t blPtr = binarySearch(domName, false);
-        if (doDelete && blPtr) removeDomainAt(blPtr);
-        blUnlock();
-        if (doDelete) { // deletion
-          if (blPtr) {
-            if (updateCustomFile(domName, true)) ACTION_RESULT("Domain name %s IS deleted", domName);
-          } else ACTION_RESULT("Domain name %s NOT deleted as not in blocklist", domName);
-        } else ACTION_RESULT("Domain name %s %s in blocklist", domName, blPtr ? "IS" : "NOT"); // check only
-      }
+// local change: block / unblock with the smallest change, shared by the web page and loadCustom().
+// Unblocking deletes the name's own entry and, if a parent entry still blocks it, adds the
+// exception "@name". Blocking removes that exception and adds an entry if still not blocked.
+// Caller holds blLock. Return true if the list changed.
+static bool unblockName(const char* name) {
+  bool changed = false;
+  if (uint32_t idx = binarySearch(name, false)) {
+    removeDomainAt(idx);
+    changed = true;
+  }
+  if (matchDomain(name) > 0) {
+    char ex[IN_FILE_NAME_LEN + 1];
+    snprintf(ex, sizeof(ex), "@%s", name);
+    if (uint32_t at = binarySearch(ex, true)) {
+      addDomain(at, ex, strlen(ex));
+      changed = true;
     }
-  } else ACTION_RESULT("No domain name entered");
+  }
+  return changed;
+}
+
+static bool blockName(const char* name) {
+  bool changed = false;
+  char ex[IN_FILE_NAME_LEN + 1];
+  snprintf(ex, sizeof(ex), "@%s", name);
+  if (uint32_t idx = binarySearch(ex, false)) {
+    removeDomainAt(idx);
+    changed = true;
+  }
+  if (matchDomain(name) <= 0) {
+    if (uint32_t at = binarySearch(name, true)) {
+      addDomain(at, name, strlen(name));
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+static void checkDomain(const char* inName, bool doUpdate, bool doDelete) {
+  // check, block (doUpdate) or unblock (doDelete) a user supplied domain name
+  char domName[IN_FILE_NAME_LEN];
+  strlcpy(domName, inName, sizeof(domName));
+  size_t domLen = formatDomain(domName);
+  if (domLen && domName[domLen - 1] == '.') domName[--domLen] = 0;
+  if (!domLen) {
+    ACTION_RESULT("No domain name entered");
+    return;
+  }
+  if (domLen + 1 >= maxDomLen) {
+    ACTION_RESULT("Domain name %s is too long to process", domName);
+    return;
+  }
+  if (!validDomain(domName)) {
+    ACTION_RESULT("%s is not a valid domain name", domName);
+    return;
+  }
+  if (!blocklistReady || ((doUpdate || doDelete) && downloading)) {
+    ACTION_RESULT("Blocklist reload in progress, try again shortly");
+    return;
+  }
+
+  char rule[IN_FILE_NAME_LEN] = "";
+  blLock();
+  int8_t m = matchDomain(domName, rule, sizeof(rule));
+  blUnlock();
+  bool viaParent = strcmp(rule, domName) != 0;
+
+  if (!doUpdate && !doDelete) {
+    // check only
+    if (m > 0 && viaParent) ACTION_RESULT("Domain name %s IS blocked, by blocklist entry %s", domName, rule);
+    else if (m > 0) ACTION_RESULT("Domain name %s IS in blocklist", domName);
+    else if (m < 0 && viaParent) ACTION_RESULT("Domain name %s NOT blocked, %s is allowed (exception)", domName, rule);
+    else if (m < 0) ACTION_RESULT("Domain name %s NOT blocked, allowed (exception)", domName);
+    else ACTION_RESULT("Domain name %s NOT in blocklist", domName);
+    return;
+  }
+
+  if (doUpdate && m > 0) {
+    if (viaParent) ACTION_RESULT("Domain name %s NOT added, already blocked by %s", domName, rule);
+    else ACTION_RESULT("Domain name %s NOT added to blocklist as duplicate", domName);
+    return;
+  }
+  if (doDelete && m <= 0) {
+    ACTION_RESULT("Domain name %s NOT unblocked as not blocked", domName);
+    return;
+  }
+  // a name the user unblocked before is blocked again without the typo check below;
+  // otherwise resolve first (outside the lock, it is network I/O)
+  if (doUpdate && !(m < 0 && !viaParent) && resolveDomain(domName) == IPAddress(0, 0, 0, 0)) {
+    ACTION_RESULT("Domain name %s NOT added to blocklist as not resolved", domName);
+    return;
+  }
+
+  bool done = false, reloading = false;
+  blLock();
+  if (blocklistReady && !downloading) {
+    if (doUpdate) blockName(domName);
+    else unblockName(domName);
+    int8_t now = matchDomain(domName);
+    done = doUpdate ? now > 0 : now <= 0;
+  } else reloading = true;
+  blUnlock();
+
+  if (reloading) ACTION_RESULT("Blocklist reload in progress, try again shortly");
+  else if (!done) ACTION_RESULT("Domain name %s NOT changed, blocklist storage is full", domName);
+  else if (!updateCustomFile(domName, doDelete)) ACTION_RESULT("Domain name %s changed but NOT saved", domName);
+  else if (doUpdate) ACTION_RESULT("Domain name %s IS added to blocklist", domName);
+  else if (viaParent) ACTION_RESULT("Domain name %s IS unblocked (was blocked by %s)", domName, rule);
+  else ACTION_RESULT("Domain name %s IS unblocked", domName);
 }
 
 static void extractBlocklist() {
   // extract domain names from downloaded blocklist file
-  char* saveItem = NULL;
-  char* tokenItem;
-  char* domStr = (char*)domainLine;
-  
-  // for each line
-  if (strncmp(domStr, "127.0.0.1", 9) == 0 || strncmp(domStr, "0.0.0.0", 7) == 0) {
-    // HOSTS file format matched, extract domain name
-    tokenItem = strtok_r(domStr, " \t", &saveItem); // skip over first token
-    if (tokenItem != NULL) tokenItem = strtok_r(NULL, " \t", &saveItem); // domain in second token
+  // local change: besides hosts ("0.0.0.0 name") and adblock ("||name^") lines, also plain domain
+  // lists ("name" or "*.name", e.g. Firebog, Hagezi wildcard) and adblock exceptions ("@@||name^").
+  // Adblock rules with options other than $important (eg $badfilter, which cancels a rule), with
+  // wildcards or with paths mean something else than "block this name" and are skipped.
+  char* line = (char*)domainLine;
+  line += strspn(line, " \t");
+  line[strcspn(line, "\r")] = 0;
+  char* name = NULL;
+  bool except = false;
+
+  if (strncmp(line, "127.0.0.1", 9) == 0 || strncmp(line, "0.0.0.0", 7) == 0) {
+    name = line + strcspn(line, " \t");          // skip the address
+    name += strspn(name, " \t");
+    name[strcspn(name, " \t#")] = 0;             // first name only, no trailing comment
   } else {
-    if (strncmp(domStr, "||", 2) == 0) tokenItem = strtok_r(domStr, "|^", &saveItem); // Adblock format - domain in first token
-    else tokenItem = NULL; // no match
-  }
-  
-  if (tokenItem != NULL) {
-    // write processed domain to storage (sorted & deduplicated once download completes)
-    size_t domLen = formatDomain(tokenItem);
-    if (domLen && (domLen < maxDomLen)) {
-      // never store loopback names from hosts file headers
-      if (!strcasecmp(tokenItem, "localhost") ||
-          !strcasecmp(tokenItem, "localhost.localdomain") ||
-          !strcasecmp(tokenItem, "local")) return;
-      parsedDomains++;
-      appendDomain(tokenItem, domLen); // capacity is checked by the download loop
+    if (strncmp(line, "@@", 2) == 0) {
+      except = true;
+      line += 2;
+    }
+    if (strncmp(line, "||", 2) == 0) {
+      name = line + 2;
+      char* end = strchr(name, '^');
+      if (!end) return;                          // no separator: path or pattern rule
+      *end++ = 0;
+      if (*end == '|') end++;
+      end[strcspn(end, " \t")] = 0;
+      if (*end && strcmp(end, "$important")) {
+        if (except || strcmp(end, "$badfilter")) return;
+        except = true;                           // $badfilter cancels "||name^": same as an exception
+      }
+    } else if (except) return;
+    else {
+      if (strncmp(line, "*.", 2) == 0) line += 2; // wildcard list format, same meaning here
+      line[strcspn(line, " \t#")] = 0;
+      name = line;                               // comments and headers fail validDomain()
     }
   }
+
+  size_t domLen = formatDomain(name);
+  if (domLen && name[domLen - 1] == '.') name[--domLen] = 0;
+  if (!domLen || domLen + except >= maxDomLen || !validDomain(name)) return; // also drops localhost / local
+  if (!strcmp(name, "localhost.localdomain")) return;    // hosts file header
+  if (except) {
+    *--name = '@';                               // room: name started after "@@||"
+    domLen++;
+  }
+  parsedDomains++;
+  appendDomain(name, domLen); // capacity is checked by the download loop
 }
 
 static bool loadCustomCAs() {
@@ -533,21 +689,17 @@ static bool downloadOne(const char* url) {
             lineLen = 0;
             extractBlocklist();
             if (pendingItems >= maxDomains || storageSize - blocklistSize < maxLineLen) {
-              uint32_t before = pendingItems;
-              finalizeBlocklist(true); // deduplicate and compact to reclaim space
-              // local change: stop if that reclaimed almost nothing, instead of re-sorting the full
-              // list (seconds of unfiltered DNS each time) for every few duplicates
-              if (before - pendingItems < maxDomains / 100 && storageSize - blocklistSize < 64 * 1024) {
-                LOG_ALT("Blocklist truncated, memory full");
-                return false;
-              }
+              // deduplicate to make room; compact the name storage only when that is what ran out
+              finalizeBlocklist(storageSize - blocklistSize < maxLineLen);
               savedBlSize = blocklistSize;
-              if (pendingItems >= maxDomains) {
+              // local change: carry on only if that freed at least 1% of the limit and 64 KB, else
+              // every few new names cost another full re-sort (seconds of unfiltered DNS each time)
+              if (maxDomains - pendingItems < maxDomains / 100) {
                 LOG_ALT("Blocklist truncated as domain limit reached %u", maxDomains);
                 return false;
               }
-              if (storageSize - blocklistSize < maxLineLen) {
-                LOG_ALT("Blocklist truncated to avoid memory overflow, %u bytes remaining\n", (unsigned)(storageSize - blocklistSize));
+              if (storageSize - blocklistSize < 64 * 1024) {
+                LOG_ALT("Blocklist truncated, memory full");
                 return false;
               }
             }
@@ -609,9 +761,13 @@ static bool downloadOne(const char* url) {
             res = false;
           } else {
             finalizeBlocklist();
+            // local change: memory is reserved once at boot and every name is checked against it, so
+            // a list that does not fit is cut off at the limit (the rest of the file is not read)
+            if (full && !truncatedList) truncatedList = listNum;
             LOG_INF("Download complete, processed %s in %lu secs", fmtSize(downloadSize), (unsigned long)((millis() - loadTime) / 1000));
             LOG_ALT("Loaded %lu blocked domains excluding %lu duplicates, using %s of %s",
                     (unsigned long)(itemsLoaded > 2 ? itemsLoaded - 2 : 0), (unsigned long)duplicates, fmtSize(blocklistSize), fmtStorageSize);
+            if (allowEntries) LOG_INF("Of these, %lu are exceptions (@@ rules)", (unsigned long)allowEntries);
             res = true;
           }
         } else LOG_WRN("Unexpected result code %u %s", httpCode, https.errorToString(httpCode).c_str());
@@ -635,9 +791,15 @@ static bool downloadBlockList() {
   int extras = 0, extrasOk = 0;
   listTotal = 0;
   listNum = 0;
+  truncatedList = 0;
   for (int i = 0; i < 3; i++) if (urls[i][0]) listTotal++;
   for (int i = 0; i < 3 && !stopLoad; i++) {
     if (!urls[i][0]) continue;
+    if (truncatedList) {
+      LOG_ALT("Blocklist limit reached, extra blocklist %s skipped", urls[i]);
+      extras++;
+      continue;
+    }
     listNum++;
     bool ok = downloadOne(urls[i]);
     if (i == 0) {
@@ -657,7 +819,13 @@ static bool downloadBlockList() {
   }
   if (res && extras) LOG_ALT("Blocklists loaded: primary + %d of %d extra, %lu domains in total",
                              extrasOk, extras, (unsigned long)(itemsLoaded > 2 ? itemsLoaded - 2 : 0));
-  setProg(res ? (extrasOk < extras ? "Complete (extra failed)" : "Complete") : "Failed");
+  if (res && truncatedList) {
+    // local change: say so on the page, it used to read "Complete" with only a log line
+    char msg[32];
+    if (listTotal > 1) snprintf(msg, sizeof(msg), "Limit reached, list %u cut off", truncatedList);
+    else strlcpy(msg, "Limit reached, list cut off", sizeof(msg));
+    setProg(msg);
+  } else setProg(res ? (extrasOk < extras ? "Complete (extra failed)" : "Complete") : "Failed");
   return res;
 }
 
@@ -683,19 +851,17 @@ static void loadCustom() {
           doAdd = false;  // deletion
           strlcpy(domName, customLineStr.substring(1).c_str(), sizeof(domName));
         } else strlcpy(domName, customLineStr.c_str(), sizeof(domName)); // addition
+        if (!validDomain(domName)) {
+          LOG_WRN("Ignored custom entry %s, not a domain name", domName);
+          continue;
+        }
+        // local change: same rules as the web page, so an unblock below a listed parent survives
+        // a reload; replaying the whole file in order gives the user's last decision per name
         blLock();
-        uint32_t blPtr = binarySearch(domName, doAdd);
-        if (blPtr) {
-          if (doAdd) {
-            // addition
-            addDomain(blPtr, domName, strlen(domName));
-            customAdded++;
-          } else {
-            // deletion
-            removeDomainAt(blPtr);
-            customDeleted++;
-          }
-        } else LOG_WRN("Ignored custom %s of %s", doAdd ? "addition" : "deletion", domName);
+        bool changed = doAdd ? blockName(domName) : unblockName(domName);
+        if (changed && doAdd) customAdded++;
+        else if (changed) customDeleted++;
+        else LOG_VRB("Custom %s of %s already applied", doAdd ? "addition" : "deletion", domName);
         blUnlock();
       }
     }
@@ -932,6 +1098,7 @@ static bool loadSnapshot() {
   lastBlockedDomain[0] = 0;
   itemsLoaded = 0; // local change: web UI checks search [0, itemsLoaded) while the table is rebuilt
   pendingItems = 0;
+  allowEntries = 0;
   blUnlock();
 
   memset(ptrs, 0, (maxDomains + 2) * sizeof(uint32_t));
@@ -1020,9 +1187,10 @@ static bool loadSnapshot() {
   
   blLock();
   ptrs[idx] = pos;                              // trailing sentinel
-  blocklistSize = h.blsize;  
+  blocklistSize = h.blsize;
   itemsLoaded = h.items;
   pendingItems = itemsLoaded;
+  countExceptions();
   // local change: query counters are not restored - they jumped back to the snapshot's values
   duplicates = h.duplicates;
   lastLoadMs = millis();
@@ -1044,6 +1212,7 @@ static void resetBlocklistStorage() {
   lastBlockedDomain[0] = 0;
   itemsLoaded = 0;
   pendingItems = 0;
+  allowEntries = 0;
   blUnlock();
   // local change: the ~7 MB clear runs outside the lock (it stalled every DNS query ~0.1 s);
   // lookups skip the list while it is not ready
@@ -1190,7 +1359,7 @@ bool updateAppStatus(const char* variable, const char* value, bool fromUser) {
     updateConfigVect("allowCnt", cntStr);
     // local change: one-line status for the main page
     char st[100], when[32] = "";
-    unsigned long doms = itemsLoaded > 2 ? itemsLoaded - 2 : 0;
+    unsigned long doms = itemsLoaded > 2 + allowEntries ? itemsLoaded - 2 - allowEntries : 0; // without exceptions
     if (lastLoadEpoch > 1600000000) strftime(when, sizeof(when), " · updated %d-%m %H:%M", localtime(&lastLoadEpoch));
     if (downloading) snprintf(st, sizeof(st), "Updating blocklist %s", progText);
     else if (!adBlockOn) snprintf(st, sizeof(st), "OFF · %lu domains%s", doms, when);
