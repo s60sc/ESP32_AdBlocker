@@ -578,7 +578,8 @@
               const logData = await response.text();
               if (gen !== logGeneration) return;
               const lines = logData.split("\n").filter(line => line.length);
-              log.innerHTML = lines.slice(-MAX_LOG_LINES).map(line => '<div>' + colorise(line) + '</div>').join('');
+              log.innerHTML = "";
+              lines.slice(-MAX_LOG_LINES).forEach(line => appendLogLine(log, line));
               log.scrollTop = log.scrollHeight;
             } else showAlert("getLog - " + response.status + ": " + response.statusText);
           } catch (err) {
@@ -735,11 +736,34 @@
           // auto scroll new entry unless scroll bar is not at bottom
           const bottom = 2 * baseFontSize;// 2 lines
           const atBottom = Math.abs(log.scrollHeight - log.clientHeight - log.scrollTop) < bottom;
-          const lineEl = document.createElement('div');
-          lineEl.innerHTML = colorise(logText);
-          log.appendChild(lineEl);
+          appendLogLine(log, logText);
           while (log.childElementCount > MAX_LOG_LINES) log.removeChild(log.firstElementChild);
           if (atBottom) log.scrollTop = log.scrollHeight;
+        }
+
+        function isAlignedLine(line) {
+          // local change: tables and lists from System info (no "[time function]" prefix) are
+          // aligned with spaces: task table "| ... |", partition table, pin list, "-----" rules
+          if (!line.trim() || /^\[\d/.test(line)) return false;
+          return /^\s|^\||^-{5,}/.test(line) || / {2,}\S/.test(line);
+        }
+
+        function appendLogLine(log, line) {
+          // normal lines wrap; consecutive aligned lines go in one block that keeps its columns
+          // and scrolls sideways on its own, instead of wrapping into an unreadable table
+          const lineEl = document.createElement('div');
+          lineEl.innerHTML = colorise(line);
+          if (!isAlignedLine(line)) {
+            log.appendChild(lineEl);
+            return;
+          }
+          let block = log.lastElementChild;
+          if (!block || !block.classList.contains('log-pre')) {
+            block = document.createElement('div');
+            block.className = 'log-pre';
+            log.appendChild(block);
+          }
+          block.appendChild(lineEl);
         }
 
         function colorise(line) {

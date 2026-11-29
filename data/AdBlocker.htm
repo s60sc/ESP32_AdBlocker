@@ -508,6 +508,19 @@
         overflow-wrap: anywhere;
       }
 
+      /* tables in the log (System info) keep their columns and scroll sideways */
+      #appLog .log-pre {
+        white-space: pre;
+        overflow-wrap: normal;
+        overflow-x: auto;
+        margin: 0.2rem 0;
+        padding: 0.2rem 0.4rem;
+        border-radius: 4px;
+        background: rgba(148, 163, 184, 0.08);
+        scrollbar-width: thin;
+        scrollbar-color: #475569 transparent;
+      }
+
       .selectField {
         width: 100%;
         max-width: 240px;
@@ -815,6 +828,7 @@
         .btn-row .action-btn, .log-toolbar .btn-row .action-btn { flex: 1 1 0; width: auto; min-width: 0; padding: 0.4rem 0.25rem; font-size: 0.82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .log-toolbar { gap: 0.55rem; }
         .log-toolbar .btn-row { width: 100%; }
+        #appLog { font-size: 0.74rem; padding: 0.55rem; height: 60vh; }
         .config-group table, .config-group tbody, .config-group tr, .config-group td { display: block; width: 100% !important; }
         .config-group tr:not(.section-header) td { padding: 0.45rem 0.65rem; }
         .config-group tr:not(.section-header) td:first-child:not(:last-child) { padding-bottom: 0.15rem; border-bottom: none; }
