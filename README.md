@@ -67,10 +67,41 @@ Version 4.0 includes
   Build with `--build-property "compiler.cpp.extra_flags=-DBOARD_WAVESHARE_S3_ETH"`.
 * Uptime, clock and NTP state in the **System info** log output.
 
+## Performance
+
+Measured on an ESP32-S3 N16R8 with 8 MB PSRAM, with the [StevenBlack](https://github.com/StevenBlack/hosts) list
+(58,237 domains), upstream DNS 1.1.1.1. The test client was a laptop on WiFi, so every response time includes that
+WiFi hop: the router's own DNS, measured the same way, answers in 2.7 ms.
+
+| DNS | Ethernet (W5500) | WiFi |
+|---|---|---|
+| Blocked domain, answered locally (median) | 2.6 ms | 3.2 ms |
+| Cached answer (median) | 2.7 ms | 3.2 ms |
+| Not cached, forwarded to 1.1.1.1 (median) | 14 ms | 19 ms |
+| Sustained queries per second | ≥ 800 (limit of the test client) | ≥ 800 |
+| Burst of simultaneous queries, all answered | 120 of 120 | 40 of 40 |
+| Blocklist check on the device | 60 – 140 µs | 60 – 140 µs |
+
+| Start-up and blocklist | |
+|---|---|
+| DNS answering after a restart (Ethernet) | about 4 s (link and DHCP take most of it) |
+| Saved list restored from flash | 0.5 s after DNS starts (1.1 MB snapshot) |
+| Download and parse StevenBlack hosts (2.4 MB) | 6 s, then 1.2 s to sort |
+| Two lists merged (StevenBlack + Hagezi Light) | 133,392 domains, 3.2 MB of 6.2 MB |
+| DNS during a reload or snapshot save | keeps answering (168 of 168 queries in a test) |
+| Saving the snapshot | skipped when the list is unchanged; otherwise 14 s for 58k domains, written slowly on purpose so DNS stays responsive |
+
+| Memory and size | |
+|---|---|
+| Blocklist capacity | 6.2 MB PSRAM, about 230,000 domains (limit 200,000 by default) |
+| DNS cache | 1,024 answers, 516 KB PSRAM |
+| Free internal RAM while running | about 200 KB |
+| Firmware | 1.76 MB, 52% of an OTA slot, including 25 KB of compressed web pages |
+
 ## Requirements
 
 ESP32_AdBlocker is an Arduino sketch. The ESP32 module needs PSRAM: 
-* ESP32-S3 with 8MB PSRAM can host a currently sized blocklist. Blocklist checks take <50 micro seconds.
+* ESP32-S3 with 8MB PSRAM can host a currently sized blocklist (about 230,000 domains). See [Performance](#performance).
 * ESP32 with 4MB PSRAM may truncate a currently sized blocklist. Blocklist checks take <100 micro seconds.
 
 ## Operation
