@@ -30,8 +30,8 @@
 #define MIN_PSRAM 4
 
 #define APP_NAME "ESP32_AdBlocker" // max 15 chars
-#define APP_VER "4.0"
-#define CFG_VER 10 // to determine if newer data files need to be loaded
+#define APP_VER "4.1"
+#define CFG_VER 11 // to determine if newer data files need to be loaded
 
 #define HTTP_CLIENTS 4 // http, ws, sse, spare
 #define MAX_STREAMS 0
@@ -59,6 +59,8 @@
 #define INCLUDE_TGRAM false   // telegram.cpp
 #define INCLUDE_CERTS false   // setupAssist.cpp (if using app https server)
 #define INCLUDE_WEBDAV true   // webDav.cpp (WebDAV protocol)
+
+#define isAdBlocker // for app specific OTA and startup failure pages
 
 #if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32P4
 #define SERVER_STACK_SIZE (1024 * 8)

@@ -17,7 +17,6 @@ static int fdWs = -1; // websocket sockfd
 static httpd_handle_t sseSocketHD = NULL; // SSE support
 static int sseSocketFD = -1;
 static SemaphoreHandle_t sseMutex = NULL;
-char lastActionResult[160] = "";
 bool useHttps = false;
 bool useSecure = false;
 bool heartBeatDone = false;
@@ -344,10 +343,9 @@ static esp_err_t controlHandler(httpd_req_t *req) {
     return ESP_OK;
   }
   // if not handled by appSpecificWebHandler(), try updateStatus()
-  lastActionResult[0] = 0;
   if (appSpecificWebHandler(req, variable, value) == ESP_FAIL) {
     updateStatus(variable, value);
-    httpd_resp_sendstr(req, lastActionResult[0] ? lastActionResult : NULL);
+    httpd_resp_sendstr(req, NULL);
   }  
   return ESP_OK;
 }
@@ -393,7 +391,6 @@ bool parseJson(int rxSize) {
   return retAction;
 }
 
-// NOTE: SSE is not used by ESP32_AdBlocker (all UI controls, stats, and logs use plain HTTP).
 static esp_err_t sseHandler(httpd_req_t *req) {
   if (!checkAuth(req)) return ESP_OK;
   if (sseMutex == NULL) sseMutex = xSemaphoreCreateMutex();
@@ -569,8 +566,8 @@ static esp_err_t setupHandler(httpd_req_t *req) {
   for (int i = 0; i < w; ++i) {
     p += sprintf(p, "{\"ssid\":\"%s\",\"encryption\":\"%s\",\"strength\":\"%ld\"},", WiFi.SSID(i).c_str(), getEncType(i), WiFi.RSSI(i));
   }
-  // remove final comma and close the JSON array
-  if (w > 0) p += sprintf(p-1, "]}");
+  // remove final comma unless empty and close the JSON array
+  p += (w > 0) ? sprintf(p-1, "]}") : sprintf(p, "\"No SSID found\"]}");
   // Set the response type to JSON and send JSON
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
@@ -639,7 +636,6 @@ void wsAsyncSendBinary(uint8_t* data, size_t len) {
   } // else ignore
 }
 
-// NOTE: WebSocket (/ws) is not used by ESP32_AdBlocker (all UI controls, stats, and logs use plain HTTP).
 static esp_err_t wsHandler(httpd_req_t *req) {
   // receive websocket data and determine response
   // if a new connection is received, the old connection is closed, but the browser
@@ -797,9 +793,8 @@ bool startWebServer() {
   httpd_uri_t statusUri = {.uri = "/status", .method = HTTP_GET, .handler = statusHandler, .user_ctx = NULL};
   httpd_uri_t uploadUri = {.uri = "/upload", .method = HTTP_POST, .handler = uploadHandler, .user_ctx = NULL};
   httpd_uri_t wifiUri = {.uri = "/wifi", .method = HTTP_GET, .handler = setupHandler, .user_ctx = NULL};
-  // Unused by ESP32_AdBlocker (all UI controls, stats, and logs use plain HTTP)
-  // httpd_uri_t sseUri = {.uri = "/sse", .method = HTTP_GET, .handler = sseHandler, .user_ctx = NULL};
-  // httpd_uri_t wsUri = {.uri = "/ws", .method = HTTP_GET, .handler = wsHandler, .user_ctx = NULL, .is_websocket = true};
+  httpd_uri_t sseUri = {.uri = "/sse", .method = HTTP_GET, .handler = sseHandler, .user_ctx = NULL};
+  httpd_uri_t wsUri = {.uri = "/ws", .method = HTTP_GET, .handler = wsHandler, .user_ctx = NULL, .is_websocket = true};
   httpd_uri_t sustainUri = {.uri = "/sustain", .method = HTTP_GET, .handler = appSpecificSustainHandler, .user_ctx = NULL};
   httpd_uri_t checkUri = {.uri = "/sustain", .method = HTTP_HEAD, .handler = appSpecificSustainHandler, .user_ctx = NULL};
 
@@ -810,9 +805,9 @@ bool startWebServer() {
     httpd_register_uri_handler(httpServer, &updateUri);
     httpd_register_uri_handler(httpServer, &statusUri);
     httpd_register_uri_handler(httpServer, &uploadUri);
-    // httpd_register_uri_handler(httpServer, &sseUri);
+    httpd_register_uri_handler(httpServer, &sseUri);
     httpd_register_uri_handler(httpServer, &wifiUri);
-    // httpd_register_uri_handler(httpServer, &wsUri);
+    httpd_register_uri_handler(httpServer, &wsUri);
     httpd_register_uri_handler(httpServer, &sustainUri);
     httpd_register_uri_handler(httpServer, &checkUri);
     httpd_register_err_handler(httpServer, HTTPD_404_NOT_FOUND, customOrNotFoundHandler);

@@ -2,13 +2,14 @@
 
 ESP32_AdBlocker acts as a DNS Sinkhole (like [Pi-Hole](https://pi-hole.net/)) by returning 0.0.0.0 for any domain names in its blocklist, else uses an external DNS server to resolve IP addresses. This prevents content being retrieved from or sent to blocked domains. A web server is provided to control the service and monitor its operation.
 
-Version 4.0 includes
+Version 4.1 includes
 * enhancements to DNS query handling and [LED status](#led-status) by user [@dateno1](https://github.com/dateno1)
 * timezone fix
 * fixes from user [@blueheart001](https://github.com/blueheart001)
 * compatibility with arduino-esp core v4.0.0
 * Much faster blocklist load, support for 16MB flash: by user [@PoloB12](https://github.com/PoloB12)
 * ESP32-P4 now supported, Ethernet only boot, performance and resilience improvements, new web inteface: by user [@mrcodetastic](https://github.com/mrcodetastic)
+* further web page improvements: by user [@mrcodetastic](https://github.com/mrcodetastic)
 
 ## Requirements
 
