@@ -52,7 +52,6 @@
         }
 
         /*********** websocket and SSE functions ***********/
-        // NOTE: WebSocket (/ws) and SSE (/sse) are not used by ESP32_AdBlocker (disabled via doInitWebSocket/doInitSSE = false).
         
         function applyMessageData(msgData) {
           if (msgData instanceof ArrayBuffer) processBuffer(msgData); // app specific
@@ -789,7 +788,14 @@
             // setup different config table
             cfgGroupNow = cfgGroup;
             const table = document.createElement("table");
-            let tr;
+            // Create table header row from heading names
+            const colHeaders = ['Setting Name', 'Setting Value']; 
+            let tr = table.insertRow(-1); 
+            for (let i = 0; i < colHeaders.length; i++) {
+              let th = document.createElement("th");
+              th.innerHTML = colHeaders[i];
+              tr.appendChild(th);
+            }
 
             // add each setting as a row containing setting label and setting value
             let nextPair = 3;
