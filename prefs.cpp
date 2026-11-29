@@ -848,6 +848,13 @@ void buildJsonString(uint8_t filter) {
     updateAppStatus("custom", "");
     uint8_t cfgGroup = filter - 10; // filter number is length of url query string, config group number is length of string - 10
     p = jsonFmt(p, end, "\"cfgGroup\":\"%u\",", cfgGroup);
+    if (cfgGroup == 2) {
+      // local change: the main page polls only this group; it is applied as key:value pairs
+      // (never built into a table), so the uptime can ride along for the statistics card
+      char upTime[20];
+      formatElapsedTime(upTime, millis());
+      p = jsonFmt(p, end, "\"up_time\":\"%s\",", upTime);
+    }
     for (const auto& row : configs) {
       if (atoi(row[2].c_str()) == cfgGroup) {
         // for each config item, list - key:value, key:label text, key:type identifier

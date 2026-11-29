@@ -61,7 +61,7 @@ Version 4.0 includes
 * Recommended: set a web page password under **Edit Config > Network**. Without it any device on your LAN can change settings or upload firmware.
 
 ### Web interface
-* Status line (Blocking / PAUSED / OFF / Updating, number of domains, last update), query counters with the blocked percentage, and a **Recently blocked** list: tap a name to check or unblock it.
+* Status line (Blocking / PAUSED / OFF / Updating, number of domains, last update), query counters with the blocked percentage and the uptime, and a **Recently blocked** list: tap a name to check or unblock it.
 * Check / Block / Unblock buttons, confirmations before destructive actions, live log, long blocklist URLs.
 * Phone layout, dark mode, restyled settings, log, OTA, setup and failure pages.
 * **Readable tables in the log**: the task, partition and pin tables from **System info** keep their columns and scroll sideways on their own, instead of wrapping into broken rows on a phone. Normal log lines still wrap.
@@ -144,7 +144,7 @@ A DNS blocker cannot remove ads that come from the same servers as the content i
 
 The main page shows:
 * **Status line**: whether blocking is active, paused or off, the number of domains and when the list was last updated.
-* **Statistics**: allowed and blocked queries since the last restart, and the most recently blocked names.
+* **Statistics**: allowed and blocked queries since the last restart, how long ago that restart was (uptime), and the most recently blocked names.
 * **Check or change a domain**: enter a domain and press **Check**, **Block** (not added if already blocked, also through a parent domain, or not resolvable) or **Unblock**.
 * **Blocklist**: the current list URL and download progress. **Reload blocklist** downloads the lists again; to switch to another list, enter its `https://` URL in the domain field first. **Stop download** cancels a running download and keeps the previous list.
 * **Custom domains**: view or clear your own blocks and unblocks.

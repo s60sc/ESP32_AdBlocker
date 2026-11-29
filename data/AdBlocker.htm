@@ -857,6 +857,7 @@
               <div class="stat-box">
                 <div class="stat-label">Allowed queries <span class="stat-note">since restart</span></div>
                 <div id="allowCnt" class="displayonly stat-value">0</div>
+                <div id="upTime" class="stat-note"></div>
               </div>
               <div class="stat-box">
                 <div class="stat-label">Blocked queries <span class="stat-note">since restart</span></div>
@@ -1086,6 +1087,15 @@
         if (pc) pc.textContent = (a + b) ? (b * 100 / (a + b)).toFixed(1) + '% of queries blocked' : '';
       }
 
+      function showUptime(value) {
+        // up_time arrives as "d-hh:mm:ss"
+        const el = $('#upTime');
+        const m = String(value).match(/^(\d+)-(\d+):(\d+):(\d+)$/);
+        if (!el || !m) return;
+        const [d, h, min, s] = m.slice(1).map(Number);
+        el.textContent = 'Uptime ' + (d ? d + ' d ' + h + ' h ' + min + ' m' : h ? h + ' h ' + min + ' m' : min ? min + ' m' : s + ' s');
+      }
+
       function showBlStatus(value) {
         // colour the status line by its first word
         const el = $('#blStatus');
@@ -1128,6 +1138,7 @@
           if (btn) btn.disabled = !/%$/.test(String(value).trim());
         }
         else if (key == "allowCnt" || key == "blockCnt") formatCounts();
+        else if (key == "up_time") showUptime(value);
         else if (key == "fileURLn") return;
         else if (/^pause\d+$/.test(key)) {
           // timed pause buttons -> /control?pauseMin=N
