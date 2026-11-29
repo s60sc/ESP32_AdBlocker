@@ -10,14 +10,9 @@ ESP32_AdBlocker acts as a DNS Sinkhole (like [Pi-Hole](https://pi-hole.net/)) by
 > [@mrcodetastic](https://github.com/mrcodetastic) and others (see below). All credit for the application goes
 > to the original authors. It is distributed under the same [AGPL-3.0 license](LICENSE).
 >
-> The mrcodetastic fork already includes this fork's earlier fixes (upstream PR #31). Changes on top of it:
-> * **`partitions.csv` in the sketch root** (a copy of `extras/partitions_16MB.csv`) for an ESP32-S3 N16R8 board:
->   LittleFS is 9.5 MB instead of 1.5 MB. **Delete this file if your board has less than 16 MB of flash.**
-> * **Uptime in the System log output**, along with the clock, timezone and whether NTP has synced
->   (`showSys()` in `utilsLog.cpp`, marked `local change`).
-> * **`BOARD_WAVESHARE_S3_ETH` build flag** (`appGlobals.h`) for the Waveshare ESP32-S3-ETH: onboard W5500 Ethernet pins,
->   WS2812 LED on GPIO21, Ethernet as default network mode (falls back to the WiFi AP if no link at boot).
->   Build with `--build-property "compiler.cpp.extra_flags=-DBOARD_WAVESHARE_S3_ETH"`.
+> This fork reworks the DNS handling, reliability, security and web interface. It is tested on an
+> ESP32-S3 N16R8 (WiFi) and a Waveshare ESP32-S3-ETH (Ethernet). See [What's different in this fork](#whats-different-in-this-fork).
+> Code changes are marked `local change` in the source.
 
 Version 4.0 includes
 * enhancements to DNS query handling and [LED status](#led-status) by user [@dateno1](https://github.com/dateno1)
@@ -27,6 +22,51 @@ Version 4.0 includes
 * Much faster blocklist load, support for 16MB flash: by user [@PoloB12](https://github.com/PoloB12)
 * ESP32-P4 now supported, Ethernet only boot, performance and resilience improvements, new web inteface: by user [@mrcodetastic](https://github.com/mrcodetastic)
 
+## What's different in this fork
+
+### DNS
+* **Full pass-through forwarding.** Allowed queries are forwarded unchanged and the upstream answer is relayed as is: all record types (MX, TXT, SRV, HTTPS, NS, PTR...), all addresses and the real TTLs. Previously only one A/AAAA address with a fixed TTL was returned.
+* **No lost queries in bursts.** Many queries are in flight at once, received through raw lwIP UDP into a PSRAM queue. Over Ethernet a burst of 120 simultaneous queries is fully answered.
+* **Response cache** in PSRAM (1024 entries, TTLs counted down). A cached answer takes a few milliseconds.
+* **Upstream failover**: if DNS server 1 does not answer, server 2 is used.
+* **DNS rebinding protection**: a public name that resolves to a private address (192.168.x.x, 10.x.x.x...) gets an empty answer. Allowed exceptions are configurable (default `plex.direct`).
+* **Local clients only**: queries from public addresses are ignored, so the device cannot be abused as an open resolver.
+* The device's own lookups (blocklist download, NTP) use the configured upstream servers, not the router's DNS, which may point back at the AdBlocker itself.
+
+### Blocklists
+* **Up to three blocklist URLs** (main list plus two extra lists under **Edit Config > Settings**), merged and deduplicated.
+* **Timed pause**: 5 min, 30 min or 2 hours, then blocking resumes by itself.
+* **Flash snapshot on by default**: after a restart the list is back within about a second, without downloading. An unchanged list is not written to flash again.
+* **Reload without restart**: DNS keeps answering while a new list downloads.
+* **Safer downloads**: redirects are followed, error pages are not accepted as a list, and a failed download keeps the previous list and is retried later.
+* Unblocking a domain no longer breaks the lookup of other domains in the list.
+
+### Reliability
+* **DNS first**: at boot the DNS server starts within seconds of the network; the blocklist is restored and downloaded afterwards.
+* **Network recovery**: a lost ping or a router reboot no longer tears down the network. Ethernet waits for the link and only restarts the device if the router stays unreachable for about 6 minutes. A WiFi station reconnects by itself.
+* **Crash handling**: a single crash no longer leaves the network without DNS. Safe mode (web page only) needs three unstable boots in a row and retries normally after 10 minutes.
+* **Settings survive updates**: new settings and renamed labels are merged into an existing configuration instead of resetting it, and the custom block list is kept if the configuration has to be reset.
+* Default timezone Europe/Amsterdam with automatic summer time; change it under **Edit Config > Settings**.
+
+### Security
+* **Protection against malicious websites**: every request that changes something must carry the header `X-AdBlocker: 1`, which the device's own pages send and other websites cannot. Scripts need it too, e.g. `curl -H "X-AdBlocker: 1" http://<ip>/control?...`.
+* Host name check against DNS rebinding of the web page, no cross-origin access, Content-Security-Policy and X-Frame-Options on the pages, escaped output in the log viewer and settings.
+* Passwords are no longer included in the `/status` response. WebDAV file access is disabled.
+* **Hotspot only when needed**: for first-time setup, in Eth+AP mode, or as a fallback when the network fails. The fallback hotspot requires a hotspot password of at least 8 characters; an open hotspot never routes into your LAN.
+* **Web pages built into the firmware**: nothing is downloaded from GitHub at first start, so the pages always match the firmware and cannot be swapped in transit.
+* Recommended: set a web page password under **Edit Config > Network**. Without it any device on your LAN can change settings or upload firmware.
+
+### Web interface
+* Status line (Blocking / PAUSED / OFF / Updating, number of domains, last update), query counters with the blocked percentage, and a **Recently blocked** list: tap a name to check or unblock it.
+* Check / Block / Unblock buttons, confirmations before destructive actions, live log, long blocklist URLs.
+* Phone layout, dark mode, restyled settings, log, OTA, setup and failure pages.
+
+### Boards
+* **`partitions.csv` in the sketch root** (a copy of `extras/partitions_16MB.csv`) for an ESP32-S3 N16R8 board: LittleFS is 9.5 MB instead of 1.5 MB. **Delete this file if your board has less than 16 MB of flash.**
+* **`BOARD_WAVESHARE_S3_ETH` build flag** (`appGlobals.h`) for the Waveshare ESP32-S3-ETH: onboard W5500 Ethernet pins, WS2812 LED on GPIO21, Ethernet as default network mode.
+  Build with `--build-property "compiler.cpp.extra_flags=-DBOARD_WAVESHARE_S3_ETH"`.
+* Uptime, clock and NTP state in the **System info** log output.
+
 ## Requirements
 
 ESP32_AdBlocker is an Arduino sketch. The ESP32 module needs PSRAM: 
@@ -35,26 +75,20 @@ ESP32_AdBlocker is an Arduino sketch. The ESP32 module needs PSRAM:
 
 ## Operation
 
-<img src="extras/webpage.png" width="500" height="500">
+<img src="extras/webpage.png" width="700" alt="ESP32_AdBlocker main page">
 
-After power up, the defaut blocklist will be downloaded. It will take several seconds for ESP32_AdBlocker to be ready after processing and sorting the data. Progress can be monitored on the web page. Subsequent reloads of the same file are quicker as only updates need to be processed. ESP32-S3 is about twice as fast as the ESP32.
-As only one file can be downloaded, a consolidated blocklist should be used. Ideally select a file less than the size of the PSRAM. The file format should be in either HOSTS format or Adblock format (only domain name entries processed). The following site for example provides a list of suitable files: https://github.com/StevenBlack/hosts.
+After power up the saved blocklist is restored from flash and DNS answers within seconds. On the very first start, or when the saved list is more than a day old, the blocklist is downloaded as soon as the clock is set (needed to check the server certificate). Progress is shown on the web page.
 
-ESP32_AdBlocker will subsequently download the selected file daily at a given time to keep the blocklist updated. The user can also individually add their own sites to block or unblock which are stored in a local custom blocklist.
+The main blocklist and up to two extra lists are merged. Lists must be in HOSTS format or Adblock format (only plain domain entries are used; a listed domain is matched exactly, apart from a leading `www.`). For example https://github.com/StevenBlack/hosts provides suitable files. Lists are downloaded again every day at the configured hour. You can also block or unblock individual domains; these are kept in a custom list and applied after every reload.
 
-The entries on the ESP32_AdBlocker web page are:
-* **Allowed domains**: number of domain requests which have been allowed through since restart
-* **Blocked domains**: number of domain requests which have been blocked since restart
-* **Current URL for blocklist file**: URL for blocklist being used
-* **Enter new URL for blocklist or domain**:
-  * After entering new URL for blocklist, press **Reload** button to download, or leave blank to reload current blocklist.
-  * After entering extra domain URL to be blocked, press **AddDomain** button. Not added if a duplicate or not resolvable. Alert message will show result.
-  * After entering existing domain URL to be be removed from blocklist, press **DelDomain** button. Alert message will show result.
-  * After entering domain URL to check if in blocklist, press **CheckDomain** button. Alert message will show result.
-* **Stop Blocklist Load**: Press **StopLoad** button to stop the currently downloading blocklist.
-* **Clear custom blocklist**: Clear the custom entries manually added or removed by user
-* **Enable AdBlocker**: Toggle Ad blocking on or off
-
+The main page shows:
+* **Status line**: whether blocking is active, paused or off, the number of domains and when the list was last updated.
+* **Statistics**: allowed and blocked queries since the last restart, and the most recently blocked names.
+* **Check or change a domain**: enter a domain and press **Check**, **Block** (not added if a duplicate or not resolvable) or **Unblock**.
+* **Blocklist**: the current list URL and download progress. **Reload blocklist** downloads the lists again; to switch to another list, enter its `https://` URL in the domain field first. **Stop download** cancels a running download and keeps the previous list.
+* **Custom domains**: view or clear your own blocks and unblocks.
+* **Enable AdBlocker**: switch blocking on or off (kept after a restart).
+* **Pause blocking**: let everything through for 5 min, 30 min or 2 hours. Devices cache DNS answers, so a pause or resume takes effect within about a minute.
 
 To make ESP32_AdBlocker your preferred DNS server, enter its IPv4 address in place of the current DNS server IPs in your router / devices. ESP32_AdBlocker does not have an IPv6 address but some devices use IPv6 by default, so disable IPv6 DNS on your device / router to force it to use IPv4 DNS.  
 Eg for a Windows PC network adapter, to use AdBlocker as DNS Server having IP address `192.168.1.168`, at the Windows command prompt, enter:  
@@ -66,17 +100,19 @@ Browsers must have **Use secure DNS** disabled as this overrides adapter and rou
 
 ## Installation
 
-Download github files into the Arduino IDE sketch folder, removing `-main` from the application folder name.
+Download the github files into the Arduino IDE sketch folder, removing `-main` from the application folder name.
 
-Compile using esp32 arduino core min v3.1.1 with PSRAM enabled and the following Partition scheme:
+Compile with the esp32 arduino core (tested with v4.0.0) with PSRAM enabled and the following Partition scheme:
 * ESP32-S3 - `8M with spiffs (...)`
 * ESP32 - `Minimal SPIFFS (...)`
 
-A replacement `partitions.csv` for 16 MB flash boards: same app/OTA slots as `8M with spiffs`, with LittleFS extended in place from 1.5 MB to 9.5 MB. That leaves room for the flash snapshot (useSnap) as the blocklist grows. Arduino picks it up automatically from the sketch folder if copied from **/extras** folder. It only takes effect with a USB upload, and existing files are kept.
+The `partitions.csv` in the sketch folder is for 16 MB flash boards: same app/OTA slots as `8M with spiffs`, with LittleFS extended in place from 1.5 MB to 9.5 MB, leaving room for the flash snapshot as the blocklist grows. Arduino picks it up automatically. It only takes effect with a USB upload, and existing files are kept. Delete it for boards with less flash.
 
-On first installation, the application will start in wifi AP mode - connect to SSID: **ESP32_AdBlocker_...**, to allow router and password details to be entered via the web page on `192.168.4.1`. The configuration data file (except passwords) is automatically created, and the application web pages automatically downloaded from GitHub to the SD card **/data** folder when an internet connection is available.
+On first installation the application starts a WiFi hotspot: connect to SSID **ESP32_AdBlocker_...** and open `192.168.4.1` to choose your router's network and enter its password. The configuration file (except passwords) is created automatically. The web pages are part of the firmware, so nothing else needs to be downloaded or uploaded.
 
-Subsequent updates to the application, or to the **/data** folder files, can be made using the **OTA Upload** tab. The **/data** folder can also be reloaded from GitHub using the **Reload /data** button on the **Edit Config** tab, or by using a WebDAV client.
+Later updates are made with the **OTA Upload** tab: upload the firmware `.bin`, which includes the web pages. Other files, such as a `CA.pem` certificate, can also be uploaded there; web page files are refused because the built-in pages are always used.
+
+To change the web pages, edit `data/AdBlocker.htm` or `data/common.js`, run `python extras/embed_web.py` (which regenerates `webPages.h`), and compile.
 
 ## Configuration
 
@@ -86,34 +122,39 @@ More configuration details accessed via **Edit Config** tab, which displays furt
 Additional network and webserver settings. In particular set:
   * Router IP Address to obtain static IP
   * Static IP Address, used as AdBlocker DNS Server IP
+  * Hotspot password (8+ characters), needed for the fallback hotspot
+  * Web page user name and password (recommended)
 
 * **Settings**: 
-Environmental settings affecting blocklist operation.
+Blocklist settings: extra blocklist URLs, daily update hour, flash snapshot, memory limits, DNS rebinding protection, timezone and status LED.
 
 * **Ethernet**: 
 Select the required [Network](#network-selection). To configure Ethernet, define the SPI pin numbers used to connect to the external Ethernet controller.
-Press **Save** to make changes persistent.
+
+Most settings take effect at once (the domain limit after a restart); press **Save** to keep them after a restart. **Factory reset /data** deletes all settings, the custom list and the saved blocklist.
 
 ## Logging
 
-The application log messages can be monitored on the web page tab **Show Log**.
+The application log messages can be monitored on the web page tab **Show Log**; new lines appear live while the tab is open.
 
-The **Verbose** button will reveal extra logging for each blocked or accepted connection.
+The **Verbose logging** switch adds a line for each blocked or allowed query. **System info** adds memory, storage, uptime and DNS statistics to the log.
 
 ## Network Selection
 
-Default network interface is Wifi, but Ethernet could be used instead using boards with built in Ethernet, or by connecting an external Ethernet controller.
+Default network interface is WiFi, but Ethernet can be used instead on boards with built-in Ethernet, or by connecting an external Ethernet controller.
 Feature only tested for W5500 Ethernet controller connected to ESP32S3 board.
 The selected network interface is available after configuration and reboot.
 
 Options:
-* **WiFi**: default, also fallback if Ethernet cannot be connected
+* **WiFi**: default, also fallback if Ethernet has no link at boot
 * **Eth+AP**: Ethernet plus ESP Access Point. Do not open web pages on each network concurrently.
-* **Ethernet**: Ethernet only, no Wifi
+* **Ethernet**: Ethernet only, no WiFi
+
+If Ethernet has no link at boot the device falls back to WiFi (and a fallback hotspot, if a hotspot password is set). When the cable is connected later, the device restarts on Ethernet.
 
 ## LED Status
 
-The onboard LED of each device can be used to indicate the ESP-NOW connection status. Value in brackets is WS2812 LED color if available:
+The onboard LED of each device can be used to indicate the AdBlocker status. Value in brackets is WS2812 LED color if available:
 * Starting: Medium blink (Cyan)
 * Downloading hosts: Medium blink (Blue)
 * Active: Steady (Green)
@@ -123,5 +164,3 @@ The onboard LED of each device can be used to indicate the ESP-NOW connection st
 
 The LED is configured using the **Settings** button in the web page tab **Edit Config**.  
 Setting the Brightness value to 0 disables the LED.
-
-
