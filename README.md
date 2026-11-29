@@ -75,7 +75,16 @@ ESP32_AdBlocker is an Arduino sketch. The ESP32 module needs PSRAM:
 
 ## Operation
 
-<img src="extras/webpage.png" width="700" alt="ESP32_AdBlocker main page">
+<table>
+  <tr>
+    <th>Desktop</th>
+    <th>Phone</th>
+  </tr>
+  <tr>
+    <td valign="top"><img src="extras/webpage.png" width="560" alt="ESP32_AdBlocker main page on a desktop browser"></td>
+    <td valign="top"><img src="extras/webpage-mobile.png" width="220" alt="ESP32_AdBlocker main page on a phone"></td>
+  </tr>
+</table>
 
 After power up the saved blocklist is restored from flash and DNS answers within seconds. On the very first start, or when the saved list is more than a day old, the blocklist is downloaded as soon as the clock is set (needed to check the server certificate). Progress is shown on the web page.
 
