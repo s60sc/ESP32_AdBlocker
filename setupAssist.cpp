@@ -446,19 +446,24 @@ const char* otaPage_html = R"~(
         font-weight: 500;
         font-size: 0.85rem;
         margin-left: 0.5rem;
+        letter-spacing: 0;
       }
-      .tab a {
+      /* menu: same <button> elements and rules as the main page */
+      .tab button {
+        background: transparent;
         color: #cbd5e1;
-        text-decoration: none;
+        border: none;
+        outline: none;
+        cursor: pointer;
         padding: 0.45rem 0.9rem;
+        margin: 0;
         border-radius: 6px;
+        transition: background 0.2s, color 0.2s;
         font-size: 0.92rem;
         font-weight: 600;
-        text-align: center;
-        transition: background 0.2s, color 0.2s;
       }
-      .tab a:hover { background: rgba(255, 255, 255, 0.1); color: #ffffff; }
-      .tab a.active { background: var(--buttonReady); color: #ffffff; }
+      .tab button:hover { background: rgba(255, 255, 255, 0.1); color: #ffffff; }
+      .tab button.active { background: var(--buttonReady); color: #ffffff; box-shadow: none; }
       .container { max-width: 820px; margin: 1.5rem auto 3rem auto; padding: 0 1rem; }
       .card {
         background: var(--menuBackground);
@@ -488,7 +493,7 @@ const char* otaPage_html = R"~(
         display: inline-block;
         background: var(--buttonReady);
         color: var(--buttonText);
-        padding: 0.5rem 1.15rem;
+        padding: 0.5rem 1rem;
         border-radius: 6px;
         font-size: 0.88rem;
         font-weight: 600;
@@ -512,7 +517,7 @@ const char* otaPage_html = R"~(
       @media (max-width: 600px) {
         .tab { padding: 0.45rem 0.5rem; gap: 0.25rem; }
         .brand { width: 100%; margin-bottom: 0.2rem; padding-left: 0.25rem; }
-        .tab a { flex: 1 1 0; min-width: 0; padding: 0.5rem 0.2rem; font-size: 0.8rem; white-space: nowrap; }
+        .tab button.tablinks { flex: 1 1 0; min-width: 0; padding: 0.35rem 0.2rem; font-size: 0.8rem; white-space: nowrap; min-height: 36px; }
         .container { margin-top: 0.75rem; padding: 0 0.5rem; }
         .card { padding: 0.8rem; }
       }
@@ -521,10 +526,10 @@ const char* otaPage_html = R"~(
   <body>
     <div class="tab">
       <span class="brand">⛔ ESP32 AdBlocker<span class="brand-host" id="devHost"></span></span>
-      <a href="/">AdBlocker</a>
-      <a href="/#ShowLog">Show Log</a>
-      <a href="/#EditConfig">Edit Config</a>
-      <a href="/web?OTA.htm" class="active">OTA Upload</a>
+      <button class="tablinks" onclick="location.href='/'">AdBlocker</button>
+      <button class="tablinks" onclick="location.href='/#ShowLog'">Show Log</button>
+      <button class="tablinks" onclick="location.href='/#EditConfig'">Edit Config</button>
+      <button class="tablinks active">OTA Upload</button>
     </div>
     <div class="container">
       <div class="card">
