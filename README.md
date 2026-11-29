@@ -64,6 +64,7 @@ Version 4.0 includes
 * Status line (Blocking / PAUSED / OFF / Updating, number of domains, last update), query counters with the blocked percentage, and a **Recently blocked** list: tap a name to check or unblock it.
 * Check / Block / Unblock buttons, confirmations before destructive actions, live log, long blocklist URLs.
 * Phone layout, dark mode, restyled settings, log, OTA, setup and failure pages.
+* **Readable tables in the log**: the task, partition and pin tables from **System info** keep their columns and scroll sideways on their own, instead of wrapping into broken rows on a phone. Normal log lines still wrap.
 
 ### Boards
 * **`partitions.csv` in the sketch root** (a copy of `extras/partitions_16MB.csv`) for an ESP32-S3 N16R8 board: LittleFS is 9.5 MB instead of 1.5 MB. **Delete this file if your board has less than 16 MB of flash.**
@@ -197,7 +198,7 @@ Most settings take effect at once (the domain limit after a restart); press **Sa
 
 The application log messages can be monitored on the web page tab **Show Log**; new lines appear live while the tab is open.
 
-The **Verbose logging** switch adds a line for each blocked or allowed query. **System info** adds memory, storage, uptime and DNS statistics to the log.
+The **Verbose logging** switch adds a line for each blocked or allowed query. **System info** adds memory, storage, uptime and DNS statistics to the log, plus tables of the tasks, flash partitions and assigned pins. On a narrow screen, swipe a table sideways to see all its columns.
 
 ## Network Selection
 
