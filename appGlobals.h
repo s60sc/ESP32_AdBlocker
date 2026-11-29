@@ -54,7 +54,7 @@
 #define IN_FILE_NAME_LEN 128
 #define JSON_BUFF_LEN (1024 * 4) // set big enough to hold json string
 #define MAX_CONFIGS 70 // > number of entries in configs.txt
-#define GITHUB_PATH "/PoloB12/ESP32_AdBlocker/mrc-based" // local change: our web UI, not upstream's (fetched only if missing)
+#define GITHUB_PATH "" // local change: web pages are built into the firmware (webPages.h), nothing to download
 #define CUSTOM_FILE_PATH DATA_DIR "/custom" TEXT_EXT
 
 #define STORAGE LittleFS // One of LittleFS or SD_MMC

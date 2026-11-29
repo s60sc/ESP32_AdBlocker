@@ -177,6 +177,9 @@ static void mergeDefaultConfigs() {
       if (n < 5) continue;
       std::vector<std::string>& row = configs[pos];
       bool btn = (t[3] == "A");
+      // values loaded from file have their spaces stripped; compare the same way or this
+      // rewrites configs.txt on every boot (e.g. button "Stop Load" vs stored "StopLoad")
+      if (!ALLOW_SPACES) t[1].erase(std::remove(t[1].begin(), t[1].end(), ' '), t[1].end());
       if (row[2] != t[2] || row[3] != t[3] || row[4] != t[4] || (btn && row[1] != t[1])) {
         row[2] = t[2];
         row[3] = t[3];

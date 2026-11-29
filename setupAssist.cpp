@@ -177,6 +177,15 @@ void checkDataFiles() {
   if (abandonDL) dataFilesChecked = true;
   else {
     bool res = true;
+    if (!GITHUB_PATH[0]) {
+      // local change: pages are compiled in; old copies in /data would only cause confusion
+      for (const char* f : {INDEX_PAGE_PATH, COMMON_JS_PATH}) {
+        if (STORAGE.exists(f)) {
+          STORAGE.remove(f);
+          LOG_INF("Removed %s, web pages are built into the firmware", f);
+        }
+      }
+    }
     if (GITHUB_PATH[0]) { 
       res = checkFilePresent(COMMON_JS_PATH);
       if (res) res = checkFilePresent(INDEX_PAGE_PATH);
@@ -184,6 +193,12 @@ void checkDataFiles() {
         if (!netIsConnected()) {
           if (netMode == 0 && (WiFi.status() == WL_NO_SSID_AVAIL || WiFi.status() == WL_DISCONNECTED)) LOG_WRN("Need to connect to AP to setup router");
           else snprintf(startupFailure, SF_LEN, STARTUP_FAIL "No internet connection to download files");
+        } else if (useSecure && !timeSynchronized) {
+          // local change: the HTTPS download needs a valid clock to check the certificate;
+          // timeSyncCallback() runs this check again as soon as NTP has synced (seconds)
+          static bool told = false;
+          if (!told) LOG_INF("Web files missing, download starts when the clock is set");
+          told = true;
         } else if (checkDataHandle == NULL) {
           // separate transient download task due to TLS memory usage 
           LOG_INF("Download web files then restart");
@@ -192,7 +207,10 @@ void checkDataFiles() {
         if (startupFailure[0]) LOG_WRN("%s", startupFailure);
       } // else no download needed if GITHUB_PATH not defined
     }
-    if (res) dataFilesChecked = true;
+    if (res) {
+      dataFilesChecked = true;
+      lastDataFileTry = 0; // files present (downloaded or uploaded by hand): stop retrying
+    }
   }
 }
 
@@ -511,12 +529,12 @@ const char* otaPage_html = R"~(
     <div class="container">
       <div class="card">
         <div class="header">OTA &amp; File Upload</div>
-        <div class="subheader">Upload new firmware (.bin) or a web page file (AdBlocker.htm, common.js) to the device.</div>
+        <div class="subheader">Upload new firmware (.bin), which includes the web pages, or a data file such as CA.pem.</div>
         <form id="upload_form" enctype="multipart/form-data" method="post">
           <label class="upload-box" for="otafile" id="dropBox">
             <span class="upload-btn">Choose file</span>
             <span class="upload-hint">or drop it here &ndash; the upload starts as soon as a file is selected</span>
-            <input type="file" name="otafile" id="otafile" onchange="otaUploadFile(this.files[0])">
+            <input type="file" name="otafile" id="otafile" accept=".bin,.pem,.txt" onchange="otaUploadFile(this.files[0])">
           </label>
           <div class="progress-wrap">
             <progress id="progressOta" value="0" max="100"></progress>
@@ -526,7 +544,7 @@ const char* otaPage_html = R"~(
         </form>
         <ul class="notes">
           <li>Firmware: the device restarts after the upload; DNS is back within a few seconds.</li>
-          <li>Web files replace the copy on the device; reload the page afterwards.</li>
+          <li>Other files are stored in /data on the device.</li>
         </ul>
       </div>
     </div>
@@ -553,6 +571,10 @@ const char* otaPage_html = R"~(
       async function otaUploadFile(file) {
         // notify server to start ota
         if (!file) return;
+        if (/\.(html?|js|css)$/i.test(file.name)) {
+          setStatus("Web pages are built into the firmware - upload the firmware .bin instead", 'err');
+          return;
+        }
         setStatus("Starting upload: " + file.name + "...");
         let response;
         try {
@@ -571,7 +593,7 @@ const char* otaPage_html = R"~(
           xhr.open("POST", webServer + '/upload');
           xhr.setRequestHeader('X-AdBlocker', '1'); // local change: CSRF guard on the device
           xhr.send(file);
-        } else setStatus("Refused: " + response.status + " " + response.statusText, 'err');
+        } else setStatus("Refused: " + ((await response.text()).trim() || response.status + " " + response.statusText), 'err');
       }
 
       function progressHandler(event) {
