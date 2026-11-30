@@ -935,8 +935,20 @@ static bool checkConfigFile() {
   }
   file.close();
   if (!goodFile) {
+#ifdef isAdBlocker
+    // keep the user's custom block/allow list across a config reset
+    String custom;
+    File cf = STORAGE.open(CUSTOM_FILE_PATH, FILE_READ);
+    if (cf) { custom = cf.readString(); cf.close(); }
+#endif
     deleteFolderOrFile(DATA_DIR);
     STORAGE.mkdir(DATA_DIR);
+#ifdef isAdBlocker
+    if (custom.length()) {
+      cf = STORAGE.open(CUSTOM_FILE_PATH, FILE_WRITE);
+      if (cf) { cf.print(custom); cf.close(); LOG_INF("Kept %s across config reset", CUSTOM_FILE_PATH); }
+    }
+#endif
   }
   return goodFile;
 }

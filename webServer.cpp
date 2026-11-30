@@ -146,6 +146,9 @@ void updateAuthCache() {
 }
 
 bool checkAuth(httpd_req_t* req) {
+#ifdef isAdBlocker
+  if (!appSpecificRequestCheck(req)) return false; // CSRF / DNS rebinding guard
+#endif
   // check if authentication is required
   if (Auth_Name[0] && Auth_Pass[0]) {
     // Lazy initialization of the cached credentials if not already valid
@@ -214,6 +217,9 @@ static esp_err_t indexHandler(httpd_req_t* req) {
     httpd_resp_set_type(req, "text/html");
     return httpd_resp_sendstr(req, setupPage_html);
   } else if (!checkAuth(req)) return ESP_OK; // check if authentication required & passed
+#ifdef isAdBlocker
+  if (appSpecificPageHandler(req, INDEX_PAGE_PATH) == ESP_OK) return ESP_OK; // built-in page
+#endif
   return fileHandler(req);
 }
 
@@ -322,6 +328,9 @@ static esp_err_t webHandler(httpd_req_t* req) {
     char* ampersand = strchr(variable, '&');
     if (ampersand != NULL) *ampersand = '\0';
 
+#ifdef isAdBlocker
+    if (appSpecificPageHandler(req, variable) == ESP_OK) return ESP_OK; // built-in pages
+#endif
 
     // Special case for built-in OTA page, if index html is defective
     if (!strcmp(variable, "OTA.htm")) {

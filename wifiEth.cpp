@@ -176,6 +176,14 @@ static void onNetEvent(arduino_event_id_t event, arduino_event_info_t info) {
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
       LOG_INF("Wifi Station IP, use '%s://%s' to connect", useHttps ? "https" : "http", formatIPstr());
       if (pingHandle == NULL) startPing(); // Start ping monitor when IP is guaranteed
+#ifdef isAdBlocker
+      if (APstarted && netMode == 0 && ST_SSID[0]) {
+        // fallback hotspot no longer needed once the router is back
+        LOG_INF("Router connected again, stopping fallback hotspot");
+        WiFi.AP.end();
+        APstarted = false;
+      }
+#endif
       break;
     case ARDUINO_EVENT_WIFI_STA_LOST_IP: LOG_INF("Wifi Station lost IP"); break;
     case ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED: break;
@@ -515,12 +523,25 @@ static bool startWifi(bool firstcall = true) { // firstcall: true on initial inv
   } 
 
   if (!firstcall) wlStat = WiFi.STA.status(); // local change: was left at WL_NO_SSID_AVAIL, so the AP always started
+#ifdef isAdBlocker
+  // AdBlocker: start the hotspot only when needed - Eth+AP mode, no router configured (first-time
+  // setup), or allowAP set and the network failed. A fallback hotspot must have a password: an open
+  // one gave anyone in radio range the admin page whenever the router or cable was briefly down.
+  bool provisioning = !ST_SSID[0] && !ethFallback;
+  bool fallback = allowAP && (ethFallback || (ST_SSID[0] && wlStat != WL_CONNECTED));
+  if (fallback && !provisioning && netMode != 2 && strlen(AP_Pass) < 8) {
+    LOG_WRN("Fallback hotspot not started: set an AP Mode Wifi Password (8+ characters) to enable it");
+    fallback = false;
+  }
+  if (netMode == 2 || provisioning || fallback) {
+#else
   // Fallback to AP mode if STA connection failed or AP is explicitly allowed.
   if (allowAP ||
     wlStat == WL_NO_SSID_AVAIL ||
     wlStat == WL_CONNECT_FAILED ||
     wlStat == WL_DISCONNECTED ||
     wlStat == WL_IDLE_STATUS) {
+#endif
     setWifiAP(); // Configure and start Access Point for provisioning or fallback access.
     // Fix Silent Initialization Failure: Verify AP actually started and has an IP.
     // This prevents waiting indefinitely for an IP that will never arrive if WiFi.softAP() fails.
@@ -683,7 +704,9 @@ bool startNetwork(bool firstcall) {
   }
 
   if (res) {
-    getExtIP();
+#ifndef isAdBlocker
+    getExtIP(); // AdBlocker: called after appSetup(), so it cannot delay the DNS start
+#endif
     LOG_INF("MAC Addr: %s", netMacAddress());
   }
   return res;
@@ -811,6 +834,9 @@ static void pingTimeout(esp_ping_handle_t hdl, void *args) {
         LOG_WRN("WiFi not connected (%s), reconnecting ...", wifiStatusStr(wStat));
         WiFi.STA.reconnect();
       }
+#ifdef isAdBlocker
+      if (allowAP && !APstarted && strlen(AP_Pass) >= 8 && pingFails >= 4) setWifiAP(); // fallback hotspot
+#endif
     } else if (usePing) {
       if (++pingFails >= 4) {
         LOG_WRN("Failed to ping gateway, reconnecting WiFi ...");

@@ -1090,6 +1090,9 @@ void showSys() {
   char clockStr[20];
   strftime(clockStr, sizeof(clockStr), "%Y-%m-%d %H:%M:%S", localtime(&nowEpoch));
   LOG_RAW("Uptime %s (d-hh:mm:ss), clock %s %s (%s)\n", upTime, clockStr, timezone, timeSynchronized ? "NTP synced" : "not NTP synced");
+#ifdef isAdBlocker
+  dnsStats(); // DNS counters
+#endif
   logLine();
   printPartitionTable();
   logLine();
