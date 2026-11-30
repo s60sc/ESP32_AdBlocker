@@ -209,8 +209,33 @@ static bool isLocalHostName(const char* host) {
   return false;
 }
 
+static void clientAddr(httpd_req_t* req, char* out, size_t outLen) {
+  // local change: client IP for log lines (httpd listens on IPv6, so IPv4 arrives IPv4-mapped)
+  struct sockaddr_storage sa;
+  socklen_t saLen = sizeof(sa);
+  strlcpy(out, "?", outLen);
+  if (getpeername(httpd_req_to_sockfd(req), (struct sockaddr*)&sa, &saLen)) return;
+  if (sa.ss_family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in*)&sa)->sin_addr, out, outLen);
+  else if (sa.ss_family == AF_INET6) {
+    const uint8_t* b = (const uint8_t*)&((struct sockaddr_in6*)&sa)->sin6_addr;
+    static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    inet_ntop(memcmp(b, mapped, 12) ? AF_INET6 : AF_INET, memcmp(b, mapped, 12) ? b : b + 12, out, outLen);
+  }
+}
+
 static bool rejectRequest(httpd_req_t* req, const char* why) {
-  LOG_WRN("Blocked %s request %s: %s", HTTP_METHOD_STRING(req->method), req->uri, why);
+  // local change: name the sender (IP, and the device part of its User-Agent, e.g. "Windows NT 10.0;
+  // Win64; x64" or "curl/8.9.0") so the source can be found. Log lines hold 128 chars: URL last.
+  char ip[46], ua[160] = "", dev[40];
+  clientAddr(req, ip, sizeof(ip));
+  esp_err_t uaRes = httpd_req_get_hdr_value_str(req, "User-Agent", ua, sizeof(ua));
+  if (uaRes != ESP_OK && uaRes != ESP_ERR_HTTPD_RESULT_TRUNC) ua[0] = 0;
+  const char* open = strchr(ua, '(');
+  if (open) {
+    size_t n = strcspn(open + 1, ")");
+    snprintf(dev, sizeof(dev), "%.*s", (int)n, open + 1);
+  } else snprintf(dev, sizeof(dev), "%s", ua[0] ? ua : "no User-Agent");
+  LOG_WRN("Blocked %s from %s [%s], %s: %s", HTTP_METHOD_STRING(req->method), ip, dev, why, req->uri);
   httpd_resp_set_status(req, "403 Forbidden");
   httpd_resp_sendstr(req, "Request blocked");
   return false;
@@ -236,7 +261,7 @@ static bool requestAllowed(httpd_req_t* req) {
   // with side effects must carry a custom header, which a cross-site page cannot add without a
   // CORS preflight (never granted). The web pages add it; for curl use -H "X-AdBlocker: 1".
   if (!passiveGet(req) && !httpd_req_get_hdr_value_len(req, "X-AdBlocker"))
-    return rejectRequest(req, "missing X-AdBlocker header (cross-site request?)");
+    return rejectRequest(req, "missing X-AdBlocker header");
 
   if (getHdr(req, "Sec-Fetch-Site", buf, sizeof(buf))) {
     if (!strcmp(buf, "cross-site")) {

@@ -203,6 +203,48 @@
         display: none;
       }
 
+      /* OTA Upload tab */
+      .ota-title { font-size: 1.15rem; font-weight: 700; color: var(--headingText); margin-bottom: 0.25rem; }
+      #OTAUpload .field-hint { display: block; margin-bottom: 1rem; }
+      .upload-box {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5rem;
+        padding: 1.75rem 1rem;
+        border: 2px dashed var(--inputBorder);
+        border-radius: 8px;
+        background: var(--sectionBg);
+        text-align: center;
+        cursor: pointer;
+        transition: border-color 0.15s, background 0.15s;
+      }
+      .upload-box:hover, .upload-box.drag { border-color: var(--buttonReady); background: var(--infoBg); }
+      .upload-btn {
+        display: inline-block;
+        background: var(--buttonReady);
+        color: var(--buttonText);
+        padding: 0.5rem 1rem;
+        border-radius: 6px;
+        font-size: 0.88rem;
+        font-weight: 600;
+      }
+      .upload-box:hover .upload-btn { background: var(--buttonHover); }
+      .upload-hint { font-size: 0.8rem; color: var(--mutedText); }
+      #otaFile { display: none; }
+      #otaProgress { display: block; width: 100%; height: 10px; margin-top: 1.1rem; }
+      #otaStatus { margin: 0.6rem 0 0.2rem 0; font-weight: 600; color: var(--headingText); min-height: 1.4em; }
+      #otaStatus.ok { color: var(--okText); }
+      #otaStatus.err { color: var(--errText); }
+      #otaBytes {
+        font-size: 0.82rem;
+        color: var(--mutedText);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Courier New", monospace;
+        min-height: 1.2em;
+      }
+      .ota-notes { margin: 1rem 0 0 0; padding-left: 1.1rem; font-size: 0.82rem; color: var(--mutedText); }
+
       .card {
         background: var(--menuBackground);
         border: 1px solid var(--itemBorder);
@@ -844,7 +886,7 @@
       <button class="tablinks active" name="AdBlocker" id="mainTab">AdBlocker</button>
       <button class="tablinks" name="ShowLog">Show Log</button>
       <button class="tablinks" name="EditConfig">Edit Config</button>
-      <button class="tablinks" onclick="window.location.href='/web?OTA.htm'">OTA Upload</button>
+      <button class="tablinks" name="OTAUpload">OTA Upload</button>
     </div>
 
     <div class="container">
@@ -995,6 +1037,25 @@
         </div>
         <div class="config-group" id="Cfg"></div>
       </div>
+
+      <div id="OTAUpload" class="tabcontent">
+        <div class="card">
+          <div class="ota-title">OTA &amp; File Upload</div>
+          <div class="field-hint">Upload new firmware (.bin), which includes the web pages, or a data file such as CA.pem.</div>
+          <label class="upload-box" for="otaFile" id="otaDrop">
+            <span class="upload-btn">Choose file</span>
+            <span class="upload-hint">or drop it here &ndash; the upload starts as soon as a file is selected</span>
+            <input type="file" id="otaFile" accept=".bin,.pem,.txt">
+          </label>
+          <progress id="otaProgress" value="0" max="100"></progress>
+          <div id="otaStatus"></div>
+          <div id="otaBytes"></div>
+          <ul class="ota-notes">
+            <li>Firmware: the device restarts after the upload, DNS is back within a few seconds and this page reloads itself.</li>
+            <li>Other files are stored in /data on the device.</li>
+          </ul>
+        </div>
+      </div>
     </div>
 
     <div class="alertMsg">
@@ -1096,6 +1157,82 @@
         el.textContent = 'Uptime ' + (d ? d + ' d ' + h + ' h ' + min + ' m' : h ? h + ' h ' + min + ' m' : min ? min + ' m' : s + ' s');
       }
 
+      /*********** OTA Upload tab ***********/
+
+      function setOtaStatus(text, cls = '') {
+        const el = $('#otaStatus');
+        el.textContent = text;
+        el.className = cls;
+      }
+
+      function otaDone(text, cls) {
+        setOtaStatus(text, cls);
+        $('#otaProgress').value = 0;
+        $('#otaFile').value = ''; // the same file can be chosen again
+      }
+
+      async function otaUploadFile(file) {
+        // ask the device to prepare, then send the file
+        if (!file) return;
+        if (/\.(html?|js|css)$/i.test(file.name)) {
+          otaDone('Web pages are built into the firmware - upload the firmware .bin instead', 'err');
+          return;
+        }
+        setOtaStatus('Starting upload: ' + file.name + '...');
+        $('#otaBytes').textContent = '';
+        let response;
+        try {
+          response = await fetch('/control?startOTA=' + encodeURIComponent(file.name));
+        } catch (e) {
+          otaDone('Device not reachable', 'err');
+          return;
+        }
+        if (!response.ok) {
+          otaDone('Refused: ' + ((await response.text()).trim() || response.status + ' ' + response.statusText), 'err');
+          return;
+        }
+        const xhr = new XMLHttpRequest();
+        xhr.upload.addEventListener('progress', ev => {
+          const pct = Math.round(ev.loaded * 100 / ev.total);
+          $('#otaBytes').textContent = 'Uploaded ' + ev.loaded.toLocaleString() + ' of ' + ev.total.toLocaleString() + ' bytes';
+          $('#otaProgress').value = pct;
+          setOtaStatus(ev.loaded == ev.total ? 'Uploaded, waiting for the result...' : pct + '% transferred');
+        });
+        xhr.addEventListener('load', () => {
+          const text = xhr.responseText || 'Done';
+          otaDone(text, /fail/i.test(text) || xhr.status >= 400 ? 'err' : 'ok');
+          if (/restarting/i.test(text)) reloadWhenBack(text);
+        });
+        xhr.addEventListener('error', () => otaDone('Upload failed', 'err'));
+        xhr.addEventListener('abort', () => otaDone('Upload aborted', 'err'));
+        xhr.open('POST', '/upload');
+        xhr.setRequestHeader('X-AdBlocker', '1'); // fetch() adds it via common.js, XHR does not
+        xhr.send(file);
+      }
+
+      async function reloadWhenBack(text) {
+        // after a firmware upload the device restarts: reload once it runs again, so the page
+        // matches the new firmware (an uptime shorter than the wait = the new start, not the old one)
+        const cls = /fail/i.test(text) ? 'err' : 'ok';
+        setOtaStatus(text + ' This page reloads when the device is back.', cls);
+        const upSecs = v => {
+          const m = String(v).match(/^(\d+)-(\d+):(\d+):(\d+)$/);
+          return m ? ((Number(m[1]) * 24 + Number(m[2])) * 60 + Number(m[3])) * 60 + Number(m[4]) : Infinity;
+        };
+        const started = Date.now();
+        while (Date.now() - started < 120000) {
+          await sleep(3000);
+          try {
+            const r = await fetch('/status?q', {cache: 'no-store'});
+            if (r.ok && upSecs((await r.json()).up_time) * 1000 < Date.now() - started) {
+              location.reload();
+              return;
+            }
+          } catch (e) {}
+        }
+        setOtaStatus('The device is not back after 2 minutes. Check it, then reload this page.', 'err');
+      }
+
       function showBlStatus(value) {
         // colour the status line by its first word
         const el = $('#blStatus');
@@ -1139,6 +1276,9 @@
         }
         else if (key == "allowCnt" || key == "blockCnt") formatCounts();
         else if (key == "up_time") showUptime(value);
+        else if (key == "otaFile") {
+          if (fromUser) otaUploadFile($('#otaFile').files[0]);
+        }
         else if (key == "fileURLn") return;
         else if (/^pause\d+$/.test(key)) {
           // timed pause buttons -> /control?pauseMin=N
@@ -1310,9 +1450,17 @@
           if (/^https?:\/\/[^\/]+\/./i.test(ev.target.value.trim())) setActionFeedback('zLoad', 'Press Reload blocklist to use this URL', 'warn');
           else getLoadURL('wLoad');
         });
-        // open a tab named in the link (e.g. /#ShowLog from the OTA page) once listeners are set
+        // drag and drop onto the OTA upload box
+        const drop = $('#otaDrop');
+        ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('drag'); }));
+        ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('drag'); }));
+        drop.addEventListener('drop', e => { if (e.dataTransfer.files.length) otaUploadFile(e.dataTransfer.files[0]); });
+        // open a tab named in a link (e.g. /#ShowLog from the setup-mode OTA page) once listeners
+        // are set, and keep the address bar clean (http://<device>/)
+        const startTab = location.hash.slice(1);
+        if (location.hash) history.replaceState(null, '', location.pathname + location.search);
         const openStartTab = () => {
-          const b = location.hash ? document.querySelector('.tablinks[name="' + CSS.escape(location.hash.slice(1)) + '"]') : null;
+          const b = startTab ? document.querySelector('.tablinks[name="' + CSS.escape(startTab) + '"]') : null;
           if (b) b.click();
         };
         Promise.resolve(initialise()).finally(openStartTab);

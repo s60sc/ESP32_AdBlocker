@@ -53,7 +53,7 @@ Version 4.0 includes
 * Default timezone Europe/Amsterdam with automatic summer time; change it under **Edit Config > Settings**.
 
 ### Security
-* **Protection against malicious websites**: every request that changes something must carry the header `X-AdBlocker: 1`, which the device's own pages send and other websites cannot. Scripts need it too, e.g. `curl -H "X-AdBlocker: 1" http://<ip>/control?...`.
+* **Protection against malicious websites**: every request that changes something must carry the header `X-AdBlocker: 1`, which the device's own pages send and other websites cannot. Scripts need it too, e.g. `curl -H "X-AdBlocker: 1" http://<ip>/control?...`. Each refused request is logged with the sender's IP address and device type, e.g. `Blocked GET from 192.168.1.50 [Linux; Android 14; Pixel 8], missing X-AdBlocker header: /status?...`.
 * Host name check against DNS rebinding of the web page, no cross-origin access, Content-Security-Policy and X-Frame-Options on the pages, escaped output in the log viewer and settings.
 * Passwords are no longer included in the `/status` response. WebDAV file access is disabled.
 * **Hotspot only when needed**: for first-time setup, in Eth+AP mode, or as a fallback when the network fails. The fallback hotspot requires a hotspot password of at least 8 characters; an open hotspot never routes into your LAN.
@@ -64,6 +64,8 @@ Version 4.0 includes
 * Status line (Blocking / PAUSED / OFF / Updating, number of domains, last update), query counters with the blocked percentage and the uptime, and a **Recently blocked** list: tap a name to check or unblock it.
 * Check / Block / Unblock buttons, confirmations before destructive actions, live log, long blocklist URLs.
 * Phone layout, dark mode, restyled settings, log, OTA, setup and failure pages.
+* **OTA Upload is a tab of the main page**: switching tabs never reloads the page and the address stays `http://<ip>/`. After a firmware upload the page reloads itself once the device runs again, so it matches the new firmware.
+* The **Verbose logging** switch shows the device's real state in every open browser, also when someone else turned it on.
 * **Readable tables in the log**: the task, partition and pin tables from **System info** keep their columns and scroll sideways on their own, instead of wrapping into broken rows on a phone. Normal log lines still wrap.
 
 ### Boards
@@ -171,7 +173,7 @@ The `partitions.csv` in the sketch folder is for 16 MB flash boards: same app/OT
 
 On first installation the application starts a WiFi hotspot: connect to SSID **ESP32_AdBlocker_...** and open `192.168.4.1` to choose your router's network and enter its password. The configuration file (except passwords) is created automatically. The web pages are part of the firmware, so nothing else needs to be downloaded or uploaded.
 
-Later updates are made with the **OTA Upload** tab: upload the firmware `.bin`, which includes the web pages. Other files, such as a `CA.pem` certificate, can also be uploaded there; web page files are refused because the built-in pages are always used.
+Later updates are made with the **OTA Upload** tab: upload the firmware `.bin`, which includes the web pages; the page reloads itself after the restart. Other files, such as a `CA.pem` certificate, can also be uploaded there; web page files are refused because the built-in pages are always used.
 
 To change the web pages, edit `data/AdBlocker.htm` or `data/common.js`, run `python extras/embed_web.py` (which regenerates `webPages.h`), and compile.
 

@@ -850,10 +850,12 @@ void buildJsonString(uint8_t filter) {
     p = jsonFmt(p, end, "\"cfgGroup\":\"%u\",", cfgGroup);
     if (cfgGroup == 2) {
       // local change: the main page polls only this group; it is applied as key:value pairs
-      // (never built into a table), so the uptime can ride along for the statistics card
+      // (never built into a table), so the uptime can ride along for the statistics card, and the
+      // device-wide verbose logging state so every open browser shows the switch as it really is
       char upTime[20];
       formatElapsedTime(upTime, millis());
       p = jsonFmt(p, end, "\"up_time\":\"%s\",", upTime);
+      p = jsonFmt(p, end, "\"dbgVerbose\":\"%d\",", dbgVerbose ? 1 : 0);
     }
     for (const auto& row : configs) {
       if (atoi(row[2].c_str()) == cfgGroup) {
