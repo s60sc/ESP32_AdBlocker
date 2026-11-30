@@ -1177,7 +1177,7 @@ char* buildAppJsonString(bool filter) {
 
 esp_err_t appSpecificWebHandler(httpd_req_t *req, const char* variable, const char* value) {
   if (lastActionResult[0]) {
-    httpd_resp_sendstr(req, (const char*)lastActionResult[0]);
+    httpd_resp_sendstr(req, (const char*)lastActionResult);
     lastActionResult[0] = 0;
     return ESP_OK;
   }
