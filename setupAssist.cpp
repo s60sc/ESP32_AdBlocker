@@ -256,7 +256,7 @@ function updateDropdown(){
   const scanButton=document.createElement('button');
   scanButton.id='scan-button';
   scanButton.textContent='Scan';
-  canButton.classList.add('center-button');
+  scanButton.classList.add('center-button');
   scanButton.onclick=fetchSSIDs;
   dropdownContent.appendChild(scanButton);
 }
