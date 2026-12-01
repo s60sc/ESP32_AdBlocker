@@ -1,8 +1,8 @@
 
 <!DOCTYPE html>
 <!--
-  s60sc 2022
-  with improvements by @mrcodetastic
+  s60sc 2022, 2026
+  with improvements by @mrcodetastic and @PoloB12
 -->
 <html>
   <head>
@@ -1068,7 +1068,7 @@
     <script>
       'use strict'
 
-      // local change: every request carries a header that a cross-site page cannot add without a
+      // every request carries a header that a cross-site page cannot add without a
       // CORS preflight, so the device can reject CSRF requests (appSpecificRequestCheck). Set here,
       // before common.js loads, as it applies to this app only.
       const nativeFetch = window.fetch.bind(window);
@@ -1450,7 +1450,7 @@
       const doRefreshTimer = true;
       const doCustomSync = false;
       const doHeartbeat = false;
-      const doInitSSE = true; // local change: live log + background alerts; client reconnects if the socket is evicted
+      const doInitSSE = true; // live log + background alerts; client reconnects if the socket is evicted
 
       const scriptElement = document.createElement('script');
       scriptElement.src = (window.location.protocol === "file:") ? '../../CommonMaster/common.js' : '/web?common.js';
