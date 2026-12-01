@@ -7,7 +7,7 @@
 #define MAX_HANDLERS 12
 
 char inFileName[IN_FILE_NAME_LEN];
-// local change: room for key + a percent-encoded value (each ':' '/' becomes 3 chars); 96 bytes
+// room for key + a percent-encoded value (each ':' '/' becomes 3 chars); 96 bytes
 // rejected values such as long URLs with "400 Invalid query string"
 #define QUERY_LEN (FILE_NAME_LEN + 3 * IN_FILE_NAME_LEN)
 static char variable[QUERY_LEN];
@@ -87,8 +87,6 @@ esp_err_t fileHandler(httpd_req_t* req, bool download) {
   }
   
   // Check if browser already has this version of the file
-  // local change: tag from size + modification time (was CFG_VER for every file, so an uploaded
-  // web page or an updated data file kept showing the old cached copy)
   static char etag[32]; // httpd keeps a pointer to header values until the response is sent
   snprintf(etag, sizeof(etag), "\"%x-%lx\"", (unsigned)df.size(), (unsigned long)df.getLastWrite());
   char inVer[32];
@@ -146,7 +144,7 @@ void updateAuthCache() {
 }
 
 bool checkAuth(httpd_req_t* req) {
-#ifdef isAdBlocker
+#if USE_EMBEDDED
   if (!appSpecificRequestCheck(req)) return false; // CSRF / DNS rebinding guard
 #endif
   // check if authentication is required
@@ -206,7 +204,7 @@ static esp_err_t indexHandler(httpd_req_t* req) {
   if (startupFailure[0]) {
     httpd_resp_set_type(req, "text/html");
     httpd_resp_sendstr_chunk(req, failPageS_html);
-    sendEscaped(req, startupFailure); // local change: contains user supplied URLs
+    sendEscaped(req, startupFailure); // contains user supplied URLs
     httpd_resp_sendstr_chunk(req, failPageE_html);
     httpd_resp_sendstr_chunk(req, NULL);
     return ESP_OK;
@@ -217,7 +215,7 @@ static esp_err_t indexHandler(httpd_req_t* req) {
     httpd_resp_set_type(req, "text/html");
     return httpd_resp_sendstr(req, setupPage_html);
   } else if (!checkAuth(req)) return ESP_OK; // check if authentication required & passed
-#ifdef isAdBlocker
+#if USE_EMBEDDED
   if (appSpecificPageHandler(req, INDEX_PAGE_PATH) == ESP_OK) return ESP_OK; // built-in page
 #endif
   return fileHandler(req);
@@ -250,7 +248,7 @@ esp_err_t extractQueryKeyVal(httpd_req_t *req, char* variable, char* value, size
   char* endPtr = strchr(variable, '=');
   if (endPtr != NULL) {
     *endPtr = 0; // split variable into 2 strings, first is key name
-    urlDecode(endPtr + 1); // local change: decode before copying, the encoded form is up to 3x longer
+    urlDecode(endPtr + 1); // decode before copying, the encoded form is up to 3x longer
     if (strlen(endPtr + 1) >= valueSize) {
       LOG_WRN("Value for %s too long", variable);
       httpd_resp_set_status(req, "400 Value too long");
@@ -328,7 +326,7 @@ static esp_err_t webHandler(httpd_req_t* req) {
     char* ampersand = strchr(variable, '&');
     if (ampersand != NULL) *ampersand = '\0';
 
-#ifdef isAdBlocker
+#if USE_EMBEDDED
     if (appSpecificPageHandler(req, variable) == ESP_OK) return ESP_OK; // built-in pages
 #endif
 
@@ -365,7 +363,7 @@ static esp_err_t controlHandler(httpd_req_t *req) {
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   if (!checkAuth(req)) return ESP_OK;
   if (extractQueryKeyVal(req, variable, value, sizeof(value)) != ESP_OK) return ESP_FAIL;
-  // local change: replies are plain text (default text/html would render reflected user input)
+  // replies are plain text (default text/html would render reflected user input)
   httpd_resp_set_type(req, "text/plain");
   httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
   if (!strcmp(variable, "displayLog")) {
@@ -406,9 +404,7 @@ static esp_err_t statusHandler(httpd_req_t *req) {
   return ESP_OK;
 }
 
-// local change: bounded parser for flat {"key":"value",...} objects. The old one memcpy'd unbounded
-// key / value lengths into fixed buffers, wrote jsonBuff[-1] for an empty body and split values
-// at any ',' (so "a,b" lists broke).
+// bounded parser for flat {"key":"value",...} objects
 static const char* jsonToken(const char* p, const char* end, char* out, size_t cap) {
   size_t n = 0;
   while (p < end && isspace((unsigned char)*p)) p++;
@@ -533,7 +529,7 @@ void sendSSE(const char* eventType, const char* eventData) {
 static esp_err_t updateHandler(httpd_req_t *req) {
   if (!checkAuth(req)) return ESP_OK;
   // bulk update of config, extract key pairs from received json string
-  // local change: receive the whole body at increasing offsets (was overwritten per chunk)
+  // receive the whole body at increasing offsets (was overwritten per chunk)
   size_t total = req->content_len;
   if (!total || total >= JSON_BUFF_LEN) {
     httpd_resp_set_status(req, "413 Payload Too Large");
@@ -603,7 +599,6 @@ esp_err_t uploadHandler(httpd_req_t *req) {
       } while (bytesRead > 0);
       if (!fileSize) otaOk = Update.end(true); // true to set the size to the current progress
     }
-    // local change: an aborted upload skipped Update.end() without an error and logged "complete"
     if (!otaOk) {
       if (!Update.hasError()) Update.abort();
       LOG_WRN("OTA failed: %s", Update.hasError() ? Update.errorString() : "upload incomplete");
@@ -645,8 +640,9 @@ esp_err_t uploadHandler(httpd_req_t *req) {
 static esp_err_t setupHandler(httpd_req_t *req) {
   if (!checkAuth(req)) return ESP_OK;
   // Scan for WiFi networks
-  // local change: bounded, SSIDs escaped, at most 20 networks, valid JSON also with none found
+  // bounded, SSIDs escaped, at most 20 networks, valid JSON also with none found
   int w = (netMode == 0) ? WiFi.scanNetworks() : 0;
+  // Start building the JSON string
   char* p = jsonBuff;
   char* end = jsonBuff + JSON_BUFF_LEN - 4;
   p += snprintf(p, end - p, "{\"networks\":[");
@@ -917,8 +913,6 @@ bool startWebServer() {
   } else snprintf(startupFailure, SF_LEN, STARTUP_FAIL "Failed to start webserver %s", espErrMsg(res));
   if (!DBG_ON) esp_log_level_set("*", ESP_LOG_NONE); // suppress ESP_LOG_ERROR messages
   debugMemory("startWebserver");
-  // local change: judge by our own result - any earlier startupFailure (e.g. crash loop) used to
-  // make this fail, which then skipped starting the app
   if (res != ESP_OK) {
     LOG_WRN("%s", startupFailure);
     return false;

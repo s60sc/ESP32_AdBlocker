@@ -10,7 +10,9 @@ Version 4.1 includes
 * Much faster blocklist load, support for 16MB flash: by user [@PoloB12](https://github.com/PoloB12)
 * ESP32-P4 now supported, Ethernet only boot, performance and resilience improvements, new web inteface: by user [@mrcodetastic](https://github.com/mrcodetastic)
 * further web page improvements: by user [@mrcodetastic](https://github.com/mrcodetastic)
-* DNS forwarding and cache rewrite, subdomain blocking and more list formats, security hardening, web pages built into the firmware, network resilience: by user [@PoloB12](https://github.com/PoloB12), see [Changes in detail](#changes-in-detail)
+
+Version 5.0 is a major update by user [@PoloB12](https://github.com/PoloB12) that includes:  
+* DNS forwarding and cache rewrite, subdomain blocking and more list formats, security hardening, web pages built into the firmware, network resilience: see [Changes in detail](#changes-in-detail)
 
 ## Changes in detail
 
@@ -154,6 +156,10 @@ Browsers must have **Use secure DNS** disabled as this overrides adapter and rou
 
 Download the github files into the Arduino IDE sketch folder, removing `-main` from the application folder name.
 
+Prior to compilation, if user convienience is preferred for less security - in file `appGlobals.h` set:  
+ `#define USE_EMBEDDED false`  
+This allows the web pages to be downloaded from Github or uploaded via OTA or WebDAV instead of using the built-in files.
+
 Compile with the esp32 arduino core (tested with v4.0.0) with PSRAM enabled and the following Partition scheme:
 * ESP32-S3 - `8M with spiffs (...)`
 * ESP32 - `Minimal SPIFFS (...)`
@@ -162,9 +168,9 @@ For 16 MB flash boards, copy `extras/partitions_16MB.csv` to `partitions.csv` in
 
 On first installation the application starts a WiFi hotspot: connect to SSID **ESP32_AdBlocker_...** and open `192.168.4.1` to choose your router's network and enter its password. The configuration file (except passwords) is created automatically. The web pages are part of the firmware, so nothing else needs to be downloaded or uploaded.
 
-Later updates are made with the **OTA Upload** tab: upload the firmware `.bin`, which includes the web pages; the page reloads itself after the restart. Other files, such as a `CA.pem` certificate, can also be uploaded there; web page files are refused because the built-in pages are always used.
+Later updates are made with the **OTA Upload** tab: upload the firmware `.bin`, which includes the web pages; the page reloads itself after the restart. Other files, such as a `CA.pem` certificate, can also be uploaded there; web page files are refused because the built-in pages are always used, unless 'USE_EMBEDDED' changed.
 
-To change the web pages, edit `data/AdBlocker.htm` or `data/common.js`, run `python extras/embed_web.py` (which regenerates `webPages.h`), and compile.
+To change the built-in web pages if used, edit `data/AdBlocker.htm` or `data/common.js`, run `python extras/embed_web.py` (which regenerates `webPages.h`), and compile.
 
 ## Configuration
 

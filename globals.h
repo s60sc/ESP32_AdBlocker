@@ -200,6 +200,7 @@ void reloadConfigs();
 float readInternalTemp();
 float readTemperature(bool isCelsius, bool onlyDS18 = false);
 float readVoltage();
+void logReleaseEspLog();
 void remote_log_init();
 void remoteServerClose(Client& client);
 bool remoteServerConnect(Client& client, const char* host, uint16_t port, uint8_t idx);
@@ -209,7 +210,6 @@ void remoteServerReset();
 void removeChar(char* s, char c);
 void replaceChar(char* s, char c, char r);
 void resetCrashLoop();
-extern bool safeMode; // local change: set after repeated crashes, the app is then not started
 void reset_log();
 void resetWatchDog(int wdIndex, uint32_t wdTimeout = 1);
 bool retrieveConfigVal(const char* variable, char* value);
@@ -310,6 +310,7 @@ extern int refreshVal;
 extern bool dataFilesChecked;
 extern char ipExtAddr[];
 extern bool doGetExtIP;
+extern bool setExtIP;
 extern bool usePing; // set to false if problems related to this issue occur: https://github.com/s60sc/ESP32-CAM_MJPEG2SD/issues/221
 extern uint16_t sustainId;
 extern bool heartBeatDone;

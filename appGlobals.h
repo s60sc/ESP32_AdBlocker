@@ -10,9 +10,11 @@
 #error "App not compatible with ESP32 C3 or S2 model"
 #endif
 
+#define USE_EMBEDDED true // set false for user convienience for less security
+
 #define ALLOW_SPACES false // set true to allow whitespace in configs.txt key values
 
-// local change: Waveshare ESP32-S3-ETH (onboard W5500 over SPI, WS2812 on GPIO21).
+// Waveshare ESP32-S3-ETH (onboard W5500 over SPI, WS2812 on GPIO21).
 // Enable per build with: --build-property "compiler.cpp.extra_flags=-DBOARD_WAVESHARE_S3_ETH"
 // Pins are applied when netMode is Ethernet or Eth+AP (default netMode becomes Ethernet).
 #ifdef BOARD_WAVESHARE_S3_ETH
@@ -44,8 +46,8 @@
 #define MIN_PSRAM 4
 
 #define APP_NAME "ESP32_AdBlocker" // max 15 chars
-#define APP_VER "4.1"
-#define CFG_VER 11 // to determine if newer data files need to be loaded
+#define APP_VER "5.0"
+#define CFG_VER 12 // to determine if newer data files need to be loaded
 
 #define HTTP_CLIENTS 4 // http, ws, sse, spare
 #define MAX_STREAMS 0
@@ -54,7 +56,12 @@
 #define IN_FILE_NAME_LEN 128
 #define JSON_BUFF_LEN (1024 * 4) // set big enough to hold json string
 #define MAX_CONFIGS 70 // > number of entries in configs.txt
-#define GITHUB_PATH "" // local change: web pages are built into the firmware (webPages.h), nothing to download
+
+#if USE_EMBEDDED
+#define GITHUB_PATH ""
+#else
+#define GITHUB_PATH "/s60sc/ESP32_AdBlocker/main"
+#endif
 #define CUSTOM_FILE_PATH DATA_DIR "/custom" TEXT_EXT
 
 #define STORAGE LittleFS // One of LittleFS or SD_MMC
@@ -72,9 +79,13 @@
 #define INCLUDE_MQTT false    // mqtt.cpp
 #define INCLUDE_TGRAM false   // telegram.cpp
 #define INCLUDE_CERTS false   // setupAssist.cpp (if using app https server)
-#define INCLUDE_WEBDAV false  // webDav.cpp (WebDAV protocol) - local change: off, it gave any LAN host read/write of all files
+#if USE_EMBEDDED
+#define INCLUDE_WEBDAV false 
+#else
+#define INCLUDE_WEBDAV true   // webDav.cpp (WebDAV protocol)
+#endif
 
-#define isAdBlocker // for app specific OTA and startup failure pages
+#define IS_ADBLOCKER // for app specific actions in common files
 
 #if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32P4
 #define SERVER_STACK_SIZE (1024 * 8)
@@ -129,14 +140,15 @@ enum class DevStatus : uint8_t { NA, STARTING, FAILURE, DOWNLOAD, READY, OFFLINE
 
 bool appSetup();
 void prepDNS();
-void dnsCacheInit(); // local change: allocate DNS cache before blocklist storage
-void dnsStats();     // local change: DNS counters to log (System button)
-// local change: callbacks from the #ifdef isAdBlocker hooks in the shared files
+void dnsCacheInit(); // allocate DNS cache before blocklist storage
+void dnsStats();     // DNS counters to log (System button)
+// callbacks from the #ifdef IS_ADBLOCKER hooks in the shared files
 bool appSpecificRequestCheck(httpd_req_t* req);                     // webServer.cpp checkAuth()
 esp_err_t appSpecificPageHandler(httpd_req_t* req, const char* name); // webServer.cpp, built-in pages
 void appNetworkEvents();                                             // .ino, before startNetwork()
-extern bool rebindProtect;              // local change: strip private addresses from public names
-extern char rebindAllow[IN_FILE_NAME_LEN]; // local change: comma separated domains exempt from rebind check
+extern bool rebindProtect;              // strip private addresses from public names
+extern char rebindAllow[IN_FILE_NAME_LEN]; // comma separated domains exempt from rebind check
+extern bool safeMode; // set after repeated crashes, the app is then not started
 void setLamp(DevStatus s);
 void setLamp(DevStatus s, Brightness b);
 

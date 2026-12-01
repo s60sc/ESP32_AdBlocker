@@ -6,7 +6,10 @@
 #include "appGlobals.h"
 #include <algorithm>
 #include "esp_rom_crc.h"
-#include "webPages.h" // local change: built-in web pages (extras/embed_web.py)
+
+#if USE_EMBEDDED
+#include "webPages.h" // built-in web pages (extras/embed_web.py)
+#endif
 
 static void useConfiguredDns();
 
@@ -20,12 +23,12 @@ static size_t minMemory; // min free memory after vector populated
 static const uint16_t maxLineLen = 1024; // max length of line processed in downloaded blocklists
 static uint8_t maxDomLen; // max length of domain name in blocklist
 static char fileURL[IN_FILE_NAME_LEN] = {0};
-static char fileURL2[IN_FILE_NAME_LEN] = {0}; // local change: optional extra blocklists, merged
+static char fileURL2[IN_FILE_NAME_LEN] = {0}; // optional extra blocklists, merged
 static char fileURL3[IN_FILE_NAME_LEN] = {0};
-static volatile bool pauseOn = false;          // local change: timed pause of blocking
+static volatile bool pauseOn = false;          // timed pause of blocking
 static uint32_t pauseUntilMs = 0;
 static bool pauseShown = false;                // pauseLeft status text shows a pause
-// local change: downloads run in statusCheckTask via doAppPing(), never in setup() and never by
+// downloads run in statusCheckTask via doAppPing(), never in setup() and never by
 // restarting the device, so DNS is served from the first seconds of a boot and during a Reload
 static volatile bool reloadRequested = false;  // user pressed Reload
 static bool downloadPending = false;           // boot / retry download still to do
@@ -40,7 +43,7 @@ static void setProg(const char* s) {
   strlcpy(progText, s, sizeof(progText));
   updateConfigVect("loadProg", s);
 }
-// local change: last few blocked names for the web page ("what broke this site?")
+// last few blocked names for the web page ("what broke this site?")
 #define RECENT_MAX 10
 static char recentName[RECENT_MAX][64];
 static time_t recentTime[RECENT_MAX];
@@ -110,7 +113,7 @@ static size_t formatDomain(char* domName) {
   return domLen - wwwOffset;
 }
 
-/* local change: an entry blocks the name and all its subdomains, as "||name^" does in the adblock
+/* an entry blocks the name and all its subdomains, as "||name^" does in the adblock
  * lists of Pi-hole and AdGuard Home. Most current lists (Hagezi, OISD, AdGuard) are written that
  * way: they list doubleclick.net, not every host below it. Entries "@name" are exceptions (a list's
  * "@@||name^" rules and the user's Unblock); they sort together, between digits and letters. */
@@ -178,7 +181,7 @@ static int8_t matchDomain(const char* name, char* rule = nullptr, size_t ruleLen
 }
 
 static void removeDomainAt(uint32_t idx) {
-  // local change: remove a sorted entry (caller holds blLock). Deleting used to blank the name in
+  // remove a sorted entry (caller holds blLock). Deleting used to blank the name in
   // place, which left "" inside the sorted table and made binary search miss neighbouring domains.
   if (idx < 2 || idx >= itemsLoaded) return;   // 0 and 1 are the "!" and "#" sentinels
   if (storage[ptrs[idx]] == '@' && allowEntries) allowEntries--;
@@ -261,7 +264,7 @@ static bool domainLess(uint32_t a, uint32_t b) {
 
 static void finalizeBlocklist(bool forSpace = false) {
   // Sort pointer table in O(N log N), drop duplicates & empty (deleted) entries, and compact storage
-  // local change: compaction (offset sort + move + second name sort, seconds of unfiltered DNS) only
+  // compaction (offset sort + move + second name sort, seconds of unfiltered DNS) only
   // when space is needed or more than 1/8 of the arena is wasted by dropped duplicates
   uint32_t n = pendingItems;
   if (n <= itemsLoaded) {
@@ -368,7 +371,7 @@ bool isDomainBlocked(const char* domainName, bool* pausedHit) {
       // check if received domain name same as previous blocked domain to skip search
       blocked = (lastBlockedDomain[0] && !strcmp(lookupName, lastBlockedDomain))
                 ? true
-                : matchDomain(lookupName) > 0; // local change: parents count too, see matchDomain()
+                : matchDomain(lookupName) > 0; // parents count too, see matchDomain()
       if (blocked) strlcpy(lastBlockedDomain, lookupName, sizeof(lastBlockedDomain));
     }
     blUnlock();
@@ -427,9 +430,9 @@ DnsResult checkBlocklist(const char* domainName, IPAddress& retIP) {
   return resolveDomainStatus(normName, retIP);
 }
 
-#define ACTION_RESULT(fmt, ...) do { snprintf(lastActionResult, sizeof(lastActionResult), fmt, ##__VA_ARGS__); LOG_INF(fmt, ##__VA_ARGS__); } while (0) // local change: INF not ALT, reply already shows the alert
+#define ACTION_RESULT(fmt, ...) do { snprintf(lastActionResult, sizeof(lastActionResult), fmt, ##__VA_ARGS__); LOG_INF(fmt, ##__VA_ARGS__); } while (0)
 
-// local change: block / unblock with the smallest change, shared by the web page and loadCustom().
+// block / unblock with the smallest change, shared by the web page and loadCustom().
 // Unblocking deletes the name's own entry and, if a parent entry still blocks it, adds the
 // exception "@name". Blocking removes that exception and adds an entry if still not blocked.
 // Caller holds blLock. Return true if the list changed.
@@ -542,7 +545,7 @@ static void checkDomain(const char* inName, bool doUpdate, bool doDelete) {
 
 static void extractBlocklist() {
   // extract domain names from downloaded blocklist file
-  // local change: besides hosts ("0.0.0.0 name") and adblock ("||name^") lines, also plain domain
+  // besides hosts ("0.0.0.0 name") and adblock ("||name^") lines, also plain domain
   // lists ("name" or "*.name", e.g. Firebog, Hagezi wildcard) and adblock exceptions ("@@||name^").
   // Adblock rules with options other than $important (eg $badfilter, which cancels a rule), with
   // wildcards or with paths mean something else than "block this name" and are skipped.
@@ -596,7 +599,7 @@ static bool loadCustomCAs() {
   if (g_caTried) return g_caLen > 0;   // cached verdict
   g_caTried = true;
   File f = STORAGE.open(CA_PEM_PATH, FILE_READ);
-  if (!f) { LOG_INF("No %s - IDF bundle only", CA_PEM_PATH); return false; }
+  if (!f) { LOG_INF("No %s - using IDF bundle", CA_PEM_PATH); return false; }
   size_t sz = f.size();
   if (sz == 0 || sz > CA_PEM_MAX) {    // reject empty / absurd sizes
     LOG_WRN("%s skipped (size %u)", CA_PEM_PATH, (unsigned)sz);
@@ -616,7 +619,7 @@ static bool loadCustomCAs() {
 }
 
 static bool downloadOne(const char* url) {
-  // download one blocklist file and append it to the list (local change: was fixed to fileURL)
+  // download one blocklist file and append it to the list
   bool res = false;
   char host[64] = GITHUB_HOST;                  // reachability precheck against the URL's own host
   const char* h = strstr(url, "://");
@@ -649,7 +652,7 @@ static bool downloadOne(const char* url) {
 
     if (https.begin(wclient, url)) {
       downloading = true;
-      // local change: follow redirects (a 301 body used to be parsed as an empty list), and HTTP/1.0
+      // follow redirects (a 301 body used to be parsed as an empty list), and HTTP/1.0
       // so the server sends plain content and closes, instead of chunked framing parsed as data
       https.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
       https.useHTTP10(true);
@@ -696,7 +699,7 @@ static bool downloadOne(const char* url) {
               // deduplicate to make room; compact the name storage only when that is what ran out
               finalizeBlocklist(storageSize - blocklistSize < maxLineLen);
               savedBlSize = blocklistSize;
-              // local change: carry on only if that freed at least 1% of the limit and 64 KB, else
+              // carry on only if that freed at least 1% of the limit and 64 KB, else
               // every few new names cost another full re-sort (seconds of unfiltered DNS each time)
               if (maxDomains - pendingItems < maxDomains / 100) {
                 LOG_ALT("Blocklist truncated as domain limit reached %u", maxDomains);
@@ -749,7 +752,7 @@ static bool downloadOne(const char* url) {
 
           // A cut-off download (eg Wi-Fi drop or timeout) must not count as success,
           // otherwise a partial list replaces the active list and overwrites the flash snapshot.
-          // local change: a user Stop and a "list" without entries (error / captive page) fail too
+          // a user Stop and a "list" without entries (error / captive page) fail too
           if (!full && !stopLoad && lineLen) processLine(); // last line without trailing newline
           bool tooFew = !full && parsedDomains < MIN_LIST_DOMAINS;
           if (((left > 0 || timedOut || downloadSize == 0) && !full) || stopLoad || tooFew) {
@@ -765,7 +768,7 @@ static bool downloadOne(const char* url) {
             res = false;
           } else {
             finalizeBlocklist();
-            // local change: memory is reserved once at boot and every name is checked against it, so
+            // memory is reserved once at boot and every name is checked against it, so
             // a list that does not fit is cut off at the limit (the rest of the file is not read)
             if (full && !truncatedList) truncatedList = listNum;
             LOG_INF("Download complete, processed %s in %lu secs", fmtSize(downloadSize), (unsigned long)((millis() - loadTime) / 1000));
@@ -789,7 +792,7 @@ static bool downloadOne(const char* url) {
 }
 
 static bool downloadBlockList() {
-  // local change: primary URL (must succeed) plus optional extra URLs (best effort), merged and deduplicated
+  // primary URL (must succeed) plus optional extra URLs (best effort), merged and deduplicated
   const char* urls[] = {fileURL, fileURL2, fileURL3};
   bool res = false;
   int extras = 0, extrasOk = 0;
@@ -816,7 +819,7 @@ static bool downloadBlockList() {
     }
   }
   if (stopLoad) {
-    // local change: a stop is a failed load - the caller restores the previous list, nothing is saved
+    // a stop is a failed load - the caller restores the previous list, nothing is saved
     LOG_ALT("Blocklist load stopped by user request");
     setProg("Stopped");
     return false;
@@ -824,7 +827,6 @@ static bool downloadBlockList() {
   if (res && extras) LOG_ALT("Blocklists loaded: primary + %d of %d extra, %lu domains in total",
                              extrasOk, extras, (unsigned long)(itemsLoaded > 2 ? itemsLoaded - 2 : 0));
   if (res && truncatedList) {
-    // local change: say so on the page, it used to read "Complete" with only a log line
     char msg[32];
     if (listTotal > 1) snprintf(msg, sizeof(msg), "Limit reached, list %u cut off", truncatedList);
     else strlcpy(msg, "Limit reached, list cut off", sizeof(msg));
@@ -859,7 +861,7 @@ static void loadCustom() {
           LOG_WRN("Ignored custom entry %s, not a domain name", domName);
           continue;
         }
-        // local change: same rules as the web page, so an unblock below a listed parent survives
+        // same rules as the web page, so an unblock below a listed parent survives
         // a reload; replaying the whole file in order gives the user's last decision per name
         blLock();
         bool changed = doAdd ? blockName(domName) : unblockName(domName);
@@ -882,7 +884,7 @@ static void showBlockList(int maxItems = 0) {
 }
 
 /* incremental CRC32 (standard zlib CRC-32)
- * local change: table driven ROM routine instead of bit by bit; it handles the ~ pre/post
+ * table driven ROM routine instead of bit by bit; it handles the ~ pre/post
  * conditioning itself and continues from a previous result, so stored snapshots stay valid */
 static uint32_t crc32_begin() { return 0; }
 static uint32_t crc32_upd(uint32_t c, const uint8_t* d, size_t n) { return esp_rom_crc32_le(c, d, n); }
@@ -926,7 +928,7 @@ static void saveSnapshot() {
     return;
   }
 
-  // local change: pass 1 encodes without writing - exact sizes and CRC - so an unchanged list
+  // pass 1 encodes without writing - exact sizes and CRC - so an unchanged list
   // (most days) is not rewritten: saves flash wear and the CPU stalls of a multi-MB flash write
   uint32_t packedBlSize = 0, encBytes = 0;
   uint32_t crc = crc32_begin();
@@ -1000,7 +1002,7 @@ static void saveSnapshot() {
   uint32_t t0 = millis();
 
   // pass 2: write. Buffered, and throttled: every flash erase/program disables the cache on BOTH
-  // cores, so give dnsTask / lwIP / the ETH driver a window every 4 KB (local change)
+  // cores, so give dnsTask / lwIP / the ETH driver a window every 4 KB
   uint8_t buf[512];
   size_t bufIdx = 0, sinceYield = 0;
   auto flushBuffer = [&]() -> bool {
@@ -1072,7 +1074,7 @@ static bool loadSnapshot() {
     LOG_INF("No snapshot yet (%s)", SNAP_PATH);
     return false;
   }
-  time_t snapTime = f.getLastWrite(); // local change: age of the saved list (0 / 1970 if unknown)
+  time_t snapTime = f.getLastWrite(); // age of the saved list (0 / 1970 if unknown)
 
   SnapHdr h;
   if (f.read((uint8_t*)&h, sizeof(h)) != sizeof(h)) {
@@ -1100,7 +1102,7 @@ static bool loadSnapshot() {
   blLock();
   blocklistReady = false;
   lastBlockedDomain[0] = 0;
-  itemsLoaded = 0; // local change: web UI checks search [0, itemsLoaded) while the table is rebuilt
+  itemsLoaded = 0; // web UI checks search [0, itemsLoaded) while the table is rebuilt
   pendingItems = 0;
   allowEntries = 0;
   blUnlock();
@@ -1152,7 +1154,7 @@ static bool loadSnapshot() {
     size_t ml = lens[0], sl = lens[1];
 
     ptrs[idx] = pos;
-    // local change: bounds check for every entry (was only when sl > 0, so prefix-only entries of a
+    // bounds check for every entry (was only when sl > 0, so prefix-only entries of a
     // corrupt file could write past the arena before the CRC check at the end)
     if (pos + ml + sl + 1 > h.blsize) { ok = false; break; }
     if (ml) {                                   // shared prefix from neighbour
@@ -1195,7 +1197,7 @@ static bool loadSnapshot() {
   itemsLoaded = h.items;
   pendingItems = itemsLoaded;
   countExceptions();
-  // local change: query counters are not restored - they jumped back to the snapshot's values
+  // query counters are not restored - they jumped back to the snapshot's values
   duplicates = h.duplicates;
   lastLoadMs = millis();
   lastLoadEpoch = snapTime;
@@ -1218,7 +1220,7 @@ static void resetBlocklistStorage() {
   pendingItems = 0;
   allowEntries = 0;
   blUnlock();
-  // local change: the ~7 MB clear runs outside the lock (it stalled every DNS query ~0.1 s);
+  // the ~7 MB clear runs outside the lock (it stalled every DNS query ~0.1 s);
   // lookups skip the list while it is not ready
   memset(ptrs, 0, (maxDomains + 2) * sizeof(uint32_t));
   memset(storage, 0, storageSize);  // ← FULL WIPE (was: maxDomLen + 8)
@@ -1234,7 +1236,7 @@ static void resetBlocklistStorage() {
 }
 
 static bool loadBlockList(const char* reason) {
-  // local change: runs only from doAppPing() (statusCheckTask); DNS keeps answering throughout,
+  // runs only from doAppPing() (statusCheckTask); DNS keeps answering throughout,
   // from the previous list until the rebuild starts, then unfiltered for the download + sort
   if (downloading) {
     LOG_WRN("Ignore request as download in progress");
@@ -1252,8 +1254,8 @@ static bool loadBlockList(const char* reason) {
     return false;
   }
   downloading = true;
-  stopLoad = false;      // local change: a Stop pressed earlier no longer cancels this load
-  remoteServerReset();   // local change: TLS failure counter was never reset, 5 failures blocked all loads
+  stopLoad = false;      // a Stop pressed earlier no longer cancels this load
+  remoteServerReset();   // TLS failure counter was never reset, 5 failures blocked all loads
   duplicates = 0;
   setProg("0.0%");
   LOG_INF("%s load of latest blocklist", reason);
@@ -1289,7 +1291,7 @@ static bool loadBlockList(const char* reason) {
       }
     } else LOG_WRN("%s load failed - serving previous %lu-domain list", reason, (unsigned long)(itemsLoaded - 2));
     if (!stopLoad) {
-      // local change: retry - soon while nothing is blocked, hourly while the old list serves
+      // retry - soon while nothing is blocked, hourly while the old list serves
       uint32_t mins = itemsLoaded > 2 ? 60 : 10;
       downloadPending = true;
       retryAtMs = millis() + mins * 60 * 1000;
@@ -1305,21 +1307,23 @@ static bool loadBlockList(const char* reason) {
 bool appSetup() {
   if (!blMutex) blMutex = xSemaphoreCreateMutex();
   useConfiguredDns();
-  // local change: pages are compiled in; old downloaded copies in /data would only cause confusion
+#if USE_EMBEDDED
+  // pages are compiled in; old downloaded copies in /data would only cause confusion
   for (const char* f : {INDEX_PAGE_PATH, COMMON_JS_PATH}) {
     if (STORAGE.exists(f)) {
       STORAGE.remove(f);
       LOG_INF("Removed %s, web pages are built into the firmware", f);
     }
   }
+#endif
   ptrs = (uint32_t*)ps_calloc((maxDomains + 2), sizeof(uint32_t)); // for sorted pointers
-  dnsCacheInit(); // local change: DNS cache + pending table in PSRAM before blocklist takes the rest
+  dnsCacheInit(); // DNS cache + pending table in PSRAM before blocklist takes the rest
   size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
   storageSize = largest > minMemory ? largest - minMemory : 0;
-  if (!ptrs || storageSize < ONEMEG * 3) {
-    snprintf(startupFailure, SF_LEN, STARTUP_FAIL "Insufficient PSRAM - reduce maxDomains");
+  if (!ptrs || storageSize < ONEMEG * 2) {
+    snprintf(startupFailure, SF_LEN, STARTUP_FAIL "Insufficient PSRAM - reduce maxDomains from %uk", maxDomains/1000);
     LOG_ERR("%s", startupFailure);
-    prepDNS(); // local change: still forward DNS (unfiltered) rather than leave the LAN without DNS
+    prepDNS(); // still forward DNS (unfiltered) rather than leave the LAN without DNS
     appSetupDone = true;
     return false;
   }
@@ -1338,9 +1342,9 @@ bool appSetup() {
   resetBlocklistStorage();
   updateConfigVect("blockCnt", "0");
   updateConfigVect("allowCnt", "0");
-  updateConfigVect("pauseLeft", "Off"); // local change: a reboot always resumes blocking
+  updateConfigVect("pauseLeft", "Off"); // a reboot always resumes blocking
   if (netMode == 0 && !ST_SSID[0]) setLamp(DevStatus::AP_MODE);   // setup-needed state ASAP
-  // local change: DNS first. It forwards (unfiltered) from here on; the saved list is restored
+  // DNS first. It forwards (unfiltered) from here on; the saved list is restored
   // in ~1 s and the download happens later from doAppPing(), never before DNS is up.
   prepDNS();
   bool restored = useSnap && loadSnapshot();
@@ -1369,12 +1373,12 @@ bool updateAppStatus(const char* variable, const char* value, bool fromUser) {
     updateConfigVect("blockCnt", cntStr);
     sprintf(cntStr, "%lu", allowCnt);
     updateConfigVect("allowCnt", cntStr);
-    // local change: uptime for the statistics card, and the device-wide verbose logging state so
+    // uptime for the statistics card, and the device-wide verbose logging state so
     // every open browser shows the switch as it really is (both display only, config group 2)
     formatElapsedTime(cntStr, millis());
     updateConfigVect("upTime", cntStr);
     updateConfigVect("verbose", dbgVerbose ? "1" : "0");
-    // local change: one-line status for the main page
+    // one-line status for the main page
     char st[100], when[32] = "";
     unsigned long doms = itemsLoaded > 2 + allowEntries ? itemsLoaded - 2 - allowEntries : 0; // without exceptions
     if (lastLoadEpoch > 1600000000) strftime(when, sizeof(when), " · updated %d-%m %H:%M", localtime(&lastLoadEpoch));
@@ -1391,10 +1395,10 @@ bool updateAppStatus(const char* variable, const char* value, bool fromUser) {
     updateConfigVect("blStatus", st);
   }
   else if (!strcmp(variable, "fileURLc")) strncpy(fileURL, value, IN_FILE_NAME_LEN - 1);
-  else if (!strcmp(variable, "fileURL2")) strlcpy(fileURL2, value, sizeof(fileURL2)); // local change
-  else if (!strcmp(variable, "fileURL3")) strlcpy(fileURL3, value, sizeof(fileURL3)); // local change
+  else if (!strcmp(variable, "fileURL2")) strlcpy(fileURL2, value, sizeof(fileURL2));
+  else if (!strcmp(variable, "fileURL3")) strlcpy(fileURL3, value, sizeof(fileURL3));
   else if (!strcmp(variable, "maxDomains")) {
-    // local change: the pointer table is sized once at boot - a live change overflowed it
+    // the pointer table is sized once at boot - a live change overflowed it
     size_t v = (size_t)constrain(intVal, 10, 1000) * 1000;
     if (!ptrs) maxDomains = v;
     else if (v != maxDomains) LOG_ALT("Max domains change applies after a restart");
@@ -1403,10 +1407,10 @@ bool updateAppStatus(const char* variable, const char* value, bool fromUser) {
   else if (!strcmp(variable, "maxDomLen")) maxDomLen = intVal;
   else if (!strcmp(variable, "showBL")) showBlockList(intVal); // not on web page
   else if (!strcmp(variable, "useSnap")) useSnap = (bool)intVal;
-  else if (!strcmp(variable, "rebindOn")) rebindProtect = (bool)intVal; // local change
-  else if (!strcmp(variable, "rebindOk")) strlcpy(rebindAllow, value, sizeof(rebindAllow)); // local change
+  else if (!strcmp(variable, "rebindOn")) rebindProtect = (bool)intVal;
+  else if (!strcmp(variable, "rebindOk")) strlcpy(rebindAllow, value, sizeof(rebindAllow));
   else if (fromUser && !strcmp(variable, "xStop")) {
-    if (!downloading) ACTION_RESULT("No blocklist download in progress"); // local change: was left set
+    if (!downloading) ACTION_RESULT("No blocklist download in progress");
     else {
       stopLoad = true;
       ACTION_RESULT("Blocklist load being stopped");
@@ -1419,7 +1423,7 @@ bool updateAppStatus(const char* variable, const char* value, bool fromUser) {
   // check if user supplied domain name in blocklist
   else if (fromUser && !strcmp(variable, "wLoad")) checkDomain(value, false, false);
   else if (fromUser && !strcmp(variable, "zLoad")) {
-    // local change: reload in place in statusCheckTask - no restart, DNS keeps working
+    // reload in place in statusCheckTask - no restart, DNS keeps working
     if (value[0] && strcmp(value, fileURL) != 0) {
       if (strncmp(value, "https://", 8)) {
         ACTION_RESULT("Blocklist URL must start with https://");
@@ -1442,7 +1446,7 @@ bool updateAppStatus(const char* variable, const char* value, bool fromUser) {
     ACTION_RESULT("Deleted custom blocklist file");
   }
   else if (fromUser && !strcmp(variable, "pauseMin")) {
-    // local change: pause blocking for N minutes (0 = resume now); not persisted, a reboot resumes
+    // pause blocking for N minutes (0 = resume now); not persisted, a reboot resumes
     if (intVal > 0 && intVal <= 24 * 60) {
       pauseUntilMs = millis() + (uint32_t)intVal * 60000;
       pauseOn = true;
@@ -1463,7 +1467,7 @@ bool updateAppStatus(const char* variable, const char* value, bool fromUser) {
     bool was = adBlockOn;
     adBlockOn = (bool)intVal;
     if (fromUser && was != adBlockOn) {
-      // local change: persist at once, it was lost on the next restart unless something else saved
+      // persist at once, it was lost on the next restart unless something else saved
       updateConfigVect(variable, value);
       updateStatus("save", "0");
     }
@@ -1582,7 +1586,7 @@ static bool passiveGet(httpd_req_t* req) {
 }
 
 bool appSpecificRequestCheck(httpd_req_t* req) {
-  // local change: reject cross-site requests (CSRF, drive-by OTA upload) and DNS-rebinding Host names.
+  // reject cross-site requests (CSRF, drive-by OTA upload) and DNS-rebinding Host names.
   // Requests without browser headers (curl, scripts) only need the X-AdBlocker header.
   char hostPort[80] = "", host[80], buf[96];
   bool tooLong = false;
@@ -1626,8 +1630,9 @@ static void setPageSecurityHeaders(httpd_req_t* req) {
     "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'");
 }
 
+#if USE_EMBEDDED
 esp_err_t appSpecificPageHandler(httpd_req_t* req, const char* name) {
-  // local change: AdBlocker.htm and common.js are compiled into the firmware (webPages.h, generated
+  // AdBlocker.htm and common.js can be compiled into the firmware (webPages.h, generated
   // by extras/embed_web.py), so the pages always match the firmware. ESP_FAIL: not a built-in page.
   const char* base = strrchr(name, '/');
   base = base ? base + 1 : name;
@@ -1649,11 +1654,12 @@ esp_err_t appSpecificPageHandler(httpd_req_t* req, const char* name) {
   httpd_resp_send(req, (const char*)pg->data, pg->len);
   return ESP_OK;
 }
+#endif
 
 /************** the device's own DNS lookups **************/
 
 static void useConfiguredDns() {
-  // local change: the device's own lookups (blocklist download, NTP, OTA checks) use ST_ns1/ST_ns2,
+  // the device's own lookups (blocklist download, NTP, OTA checks) use ST_ns1/ST_ns2,
   // never the DHCP-provided DNS. When the router hands out this AdBlocker as DNS server, the device
   // would otherwise ask itself at boot before its DNS server is running, and the blocklist fails to
   // load. Applied on every new IP and on every ping (DHCP lease renewals overwrite the servers).
@@ -1679,7 +1685,7 @@ void appNetworkEvents() {
 
 esp_err_t appSpecificWebHandler(httpd_req_t *req, const char* variable, const char* value) {
   if (!strcmp(variable, "recent")) {
-    // local change: recently blocked names, newest first, "HH:MM:SS name" per line
+    // recently blocked names, newest first, "HH:MM:SS name" per line
     char out[RECENT_MAX * 76 + 1];
     size_t n = 0;
     out[0] = 0;
@@ -1700,7 +1706,7 @@ esp_err_t appSpecificWebHandler(httpd_req_t *req, const char* variable, const ch
     return ESP_OK;
   }
   if (!strcmp(variable, "action")) return ESP_FAIL; // from /update (reply already sent), not used
-  // local change: apply /control settings here, so the reply can carry the result of an action
+  // apply /control settings here, so the reply can carry the result of an action
   // (Check / Block / Unblock / Reload / Stop ...) that the page shows next to its button
   lastActionResult[0] = 0;
   updateStatus(variable, value);
@@ -1726,7 +1732,7 @@ bool appDataFiles() {
 void doAppPing(bool timeSynced) {
   // runs in statusCheckTask on every ping / NTP sync / runStatusCheck(); all downloads start here
   useConfiguredDns(); // DHCP lease renewals overwrite the DNS servers in lwIP
-  if (pauseShown && !blockingPaused()) {      // local change: timed pause ended
+  if (pauseShown && !blockingPaused()) {      // timed pause ended
     pauseShown = false;
     updateConfigVect("pauseLeft", "Off");
     LOG_ALT("Ad blocking pause ended, blocking again");
@@ -1784,7 +1790,7 @@ wifiTimeoutSecs~30~0~N~Network check interval (secs)
 usePing~1~0~C~Restart network if router stops answering ping
 alarmHour~4~1~N~Daily blocklist update hour (0-23)
 )~"
-// local change: snapshot on by default (16MB partitions.csv); also serves the list at boot while
+// snapshot on by default (16MB partitions.csv); also serves the list at boot while
 // a certificate-checked download waits for NTP. saveSnapshot() skips with a warning if flash is short.
 "useSnap~1~1~C~Store copy of blocklist in flash\n"
 "rebindOn~1~1~C~Block DNS rebinding (public names to private IPs)\n"
@@ -1832,6 +1838,19 @@ lampLevel~2~1~R:0:4:1~Led brightness (0 off)
 
 // adBlocker specific webpages: standalone OTA page (setup mode, the main page has an OTA tab)
 // and startup failure page, same style as the main page
+
+#if USE_EMBEDDED
+ #define OTA_INSERT1 R"~( <input type="file" name="otafile" id="otafile" accept=".bin,.pem,.txt" onchange="otaUploadFile(this.files[0])"> )~"
+ #define OTA_INSERT2 R"~( \
+        if (/\.(html?|js|css)$/i.test(file.name)) { \
+          setStatus("Web pages are built into the firmware - upload the firmware .bin instead", 'err'); \
+          return; \
+        } )~"
+#else
+ #define OTA_INSERT1 R"~( <input type="file" name="otafile" id="otafile" accept="*.*" onchange="otaUploadFile(this.files[0])"> )~"
+ #define OTA_INSERT2  
+#endif
+
 const char* otaPage_html = R"~(
 <!DOCTYPE html>
 <html>
@@ -1842,7 +1861,7 @@ const char* otaPage_html = R"~(
     <title>ESP32 AdBlocker - OTA Upload</title>
     <link rel="icon" href='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y="80" font-size="80">⛔</text></svg>'>
     <style>
-      /* local change: same palette, header and card style as the main pages (light + dark) */
+      /* same palette, header and card style as the main pages (light + dark) */
       :root {
         --buttonReady: #2563eb;
         --buttonHover: #1d4ed8;
@@ -2004,7 +2023,9 @@ const char* otaPage_html = R"~(
           <label class="upload-box" for="otafile" id="dropBox">
             <span class="upload-btn">Choose file</span>
             <span class="upload-hint">or drop it here &ndash; the upload starts as soon as a file is selected</span>
-            <input type="file" name="otafile" id="otafile" accept=".bin,.pem,.txt" onchange="otaUploadFile(this.files[0])">
+)~" 
+            OTA_INSERT1 
+R"~( 
           </label>
           <div class="progress-wrap">
             <progress id="progressOta" value="0" max="100"></progress>
@@ -2041,10 +2062,9 @@ const char* otaPage_html = R"~(
       async function otaUploadFile(file) {
         // notify server to start ota
         if (!file) return;
-        if (/\.(html?|js|css)$/i.test(file.name)) {
-          setStatus("Web pages are built into the firmware - upload the firmware .bin instead", 'err');
-          return;
-        }
+)~" 
+        OTA_INSERT2 
+R"~( 
         setStatus("Starting upload: " + file.name + "...");
         let response;
         try {
@@ -2061,7 +2081,7 @@ const char* otaPage_html = R"~(
           xhr.addEventListener("error", errorHandler, false);
           xhr.addEventListener("abort", abortHandler, false);
           xhr.open("POST", webServer + '/upload');
-          xhr.setRequestHeader('X-AdBlocker', '1'); // local change: CSRF guard on the device
+          xhr.setRequestHeader('X-AdBlocker', '1'); // CSRF guard on the device
           xhr.send(file);
         } else setStatus("Refused: " + ((await response.text()).trim() || response.status + " " + response.statusText), 'err');
       }
@@ -2113,7 +2133,7 @@ const char* failPageS_html = R"~(
       @media (prefers-color-scheme:dark){body{background:#0f172a;color:#e2e8f0}.box{background:#1e293b;border-color:#334155}h2{color:#fecaca}#appLog{background:#020617}}
     </style>
     <script>
-      // local change: the device requires this header on /control (CSRF guard)
+      // the device requires this header on /control (CSRF guard)
       const H = {headers: {'X-AdBlocker': '1'}};
       function msg(text) { document.getElementById('appLog').innerText = text; }
       function getLog() {

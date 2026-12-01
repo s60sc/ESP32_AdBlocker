@@ -676,7 +676,7 @@ static void setupLamp() {
   // setup lamp LED according to type
   if (!lampInit) {
     char val[10];
-    bool lampCfgChanged = false; // local change: only rewrite configs.txt when the board values differ
+    bool lampCfgChanged = false; // only rewrite configs.txt when the board values differ
 #ifdef LED_GPIO_NUM
     lampCfgChanged = (lampPin != LED_GPIO_NUM);
     lampPin = LED_GPIO_NUM;
@@ -849,7 +849,7 @@ static void statusCheckTask(void* parameter) {
   while (true) {
     // regular status checks
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    checkDataFiles(); // local change: returns at once when done, retries a failed download
+    checkDataFiles(); // returns at once when done, retries a failed download
     if (appSetupDone) doAppPing(timeSynchronized);
     checkScheduledRestart();
 #if INCLUDE_MQTT
@@ -863,9 +863,11 @@ void runStatusCheck() {
 }
 
 bool checkAppReady() {
-  if (!DBG_ON) esp_log_level_set("*", ESP_LOG_NONE); // suppress ESP_LOG_ERROR messages
-  // local change: a reported failure no longer clears appSetupDone - an app that sets it itself in
-  // appSetup() keeps its periodic retries (doAppPing) running after e.g. one failed boot download
+  if (!DBG_ON) {
+    esp_log_level_set("*", ESP_LOG_NONE); // suppress ESP_LOG_ERROR messages
+    logReleaseEspLog();
+  }
+  // an app that sets it itself in appSetup() keeps its periodic retries (doAppPing) running after e.g. one failed boot download
   bool ok = !startupFailure[0];
   if (ok) appSetupDone = true;
   if (!ok) LOG_WRN("%s", startupFailure);

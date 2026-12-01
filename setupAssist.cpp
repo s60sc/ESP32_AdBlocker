@@ -91,7 +91,7 @@ static bool wgetFile(const char* filePath) {
   // download required data file from github repository and store
   bool res = false;
   if (!STORAGE.exists(filePath)) {
-    // local change: HTTPS only - a plain HTTP fallback let a MITM plant the web UI's JavaScript
+    // HTTPS only - a plain HTTP fallback let a MITM plant the web UI's JavaScript
     bool isSecure = true;
     NetworkClientSecure sclient;
     NetworkClient pclient;
@@ -171,7 +171,14 @@ static bool checkFilePresent(const char* filePath) {
 
 void checkDataFiles() {
   // check if required files have been downloaded
-  // local change: called on every status check; after a failed download retry every 5 min
+  // called on every status check; after a failed download retry every 5 min
+  // also used for other external secure web requests to save stack space
+#ifndef IS_ADBLOCKER
+  if (setExtIP) getExtIP();
+#endif
+#ifdef ISCAM
+  if (setGetNocturnal) getNocturnal();
+#endif
   if (dataFilesChecked && !lastDataFileTry) return;
   if (lastDataFileTry && millis() - lastDataFileTry < 5 * 60 * 1000) return;
   if (abandonDL) dataFilesChecked = true;
@@ -185,7 +192,7 @@ void checkDataFiles() {
           if (netMode == 0 && (WiFi.status() == WL_NO_SSID_AVAIL || WiFi.status() == WL_DISCONNECTED)) LOG_WRN("Need to connect to AP to setup router");
           else snprintf(startupFailure, SF_LEN, STARTUP_FAIL "No internet connection to download files");
         } else if (useSecure && !timeSynchronized) {
-          // local change: the HTTPS download needs a valid clock to check the certificate;
+          // the HTTPS download needs a valid clock to check the certificate;
           // timeSyncCallback() runs this check again as soon as NTP has synced (seconds)
           static bool told = false;
           if (!told) LOG_INF("Web files missing, download starts when the clock is set");
@@ -270,7 +277,7 @@ function updateDropdown(){
     else{signalStrength=0;}
     const div=document.createElement('div');
     const encryptionStatus=network.encryption==='Open'?'🔓':'🔒';
-    // local change: SSIDs are chosen by neighbours, insert as text only
+    // SSIDs are chosen by neighbours, insert as text only
     const name=document.createElement('span');name.textContent=network.ssid;
     const details=document.createElement('div');details.className='network-details';
     const enc=document.createElement('span');enc.className='encryption-icon';enc.textContent=encryptionStatus;
@@ -300,7 +307,7 @@ function hideDropdown(event){
 
 function Config(){
   if(!window.confirm('This will reboot the device to activate new settings.'))return false;
-  // local change: encodeURIComponent so passwords with # + % & survive
+  // encodeURIComponent so passwords with # + % & survive
   fetch('/control?ST_SSID='+encodeURIComponent(document.getElementById('ST_SSID').value)).then(r=>{
     console.log(r);
     return fetch('/control?ST_Pass='+encodeURIComponent(document.getElementById('ST_Pass').value))}).then(r=>{console.log(r);
@@ -355,7 +362,7 @@ Update</button></a>
 </html>
 )~";
 
-#ifndef isAdBlocker
+#ifndef IS_ADBLOCKER
 const char* otaPage_html = R"~(
 <!DOCTYPE html>
 <html>
@@ -462,4 +469,4 @@ const char* failPageE_html = R"~(
 </html>
 )~";
 
-#endif // isAdBlocker
+#endif // IS_ADBLOCKER

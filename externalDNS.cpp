@@ -1,6 +1,6 @@
 /* DNS server + forwarder
  *
- * local change: asynchronous pass-through forwarder (replaces the serial, rebuild-the-answer design)
+ * asynchronous pass-through forwarder (replaces the serial, rebuild-the-answer design)
  *
  * Two raw lwIP UDP pcbs: dnsPcb (clients -> :53) and upPcb (one ephemeral port for all upstream
  * traffic). Their receive callbacks run in the lwIP thread and only copy each datagram into a
@@ -25,6 +25,7 @@
 //
 // dateno1 2026
 // s60sc 2026
+// additional rework by PoloB12
 
 #include "appGlobals.h"
 #include <lwip/sockets.h>
@@ -44,7 +45,11 @@
 #define UP_TIMEOUT_MS      800    // per upstream attempt
 #define UP_TRIES           2      // attempts per query (primary, then other server)
 #define SWAP_AFTER         3      // consecutive timeouts before swapping primary server
+#if CONFIG_IDF_TARGET_ESP32
+#define CACHE_SLOTS        128     // ESP32 usually have 4MB PSRAM
+#else
 #define CACHE_SLOTS        1024   // power of 2
+#endif
 #define CACHE_WAYS         4
 #define CACHE_DATA         500    // largest cached reply
 #define TTL_MIN            5      // do not cache shorter TTLs (s)
@@ -66,7 +71,7 @@ typedef struct {
 #define KF_EDNS 1
 #define KF_CD   2
 #define KF_DO   4
-#define KF_NORD 8   // local change: RD=0 queries get a different answer, keep them out of the RD=1 entry
+#define KF_NORD 8   // RD=0 queries get a different answer, keep them out of the RD=1 entry
 
 typedef struct {
   bool used;
@@ -105,7 +110,7 @@ static RxSlot* rxSlots = NULL;
 static QueueHandle_t rxQueue = NULL;   // indices of filled slots
 static QueueHandle_t freeQueue = NULL; // indices of free slots
 static volatile uint32_t statDropped = 0;
-static volatile uint32_t statRefused = 0; // local change: queries from non-local addresses ignored
+static volatile uint32_t statRefused = 0; // queries from non-local addresses ignored
 static Pending* pending = NULL;
 static CacheSlot* cache = NULL;
 static uint8_t primarySrv = 0;
@@ -348,7 +353,7 @@ static uint32_t replyTtl(const uint8_t* p, int len, int qEnd) {
     uint16_t type = rd16(p + t);
     if (type == TYPE_OPT) {
       if (rd16(p + t + 8)) return 0;          // OPT carries options (e.g. cookies): client specific
-      if (p[t + 4] || p[t + 5]) return 0;     // local change: extended RCODE (eg BADVERS) / EDNS version != 0
+      if (p[t + 4] || p[t + 5]) return 0;     // extended RCODE (eg BADVERS) / EDNS version != 0
       continue;
     }
     if (i < an + ns && rd32(p + t + 4) < minTtl) minTtl = rd32(p + t + 4);
@@ -640,7 +645,7 @@ static void handleClient(uint8_t* q, int len, const Peer* cli) {
 /************************ task **************************/
 
 static bool localClient(const ip_addr_t* addr) {
-  // local change: only answer clients in private / link-local / CGNAT ranges, so a forwarded or
+  // only answer clients in private / link-local / CGNAT ranges, so a forwarded or
   // exposed port 53 cannot be used as an open resolver (amplification) from the internet
   uint32_t ip = ip4_addr_get_u32(ip_2_ip4(addr));
   const uint8_t* a = (const uint8_t*)&ip;
@@ -672,7 +677,7 @@ static void dnsTask(void *parameter) {
       if (s->fromUpstream) handleUpstream(s->data, s->len, &s->from);
       else handleClient(s->data, s->len, &s->from);
       xQueueSend(freeQueue, &idx, 0);
-      // local change: under a sustained flood let the idle task run, else the task watchdog
+      // under a sustained flood let the idle task run, else the task watchdog
       // (idle tasks of both cores, 60 s) resets the device
       if (++burst >= 64) { burst = 0; vTaskDelay(1); }
     } else burst = 0;
@@ -717,7 +722,7 @@ void prepDNS() {
     LOG_WRN("%s", startupFailure);
     return;
   }
-  // local change: priority 6 (was 3) - above the web server (5) so UI activity cannot delay DNS,
+  //priority 6  above the web server (5) so UI activity cannot delay DNS,
   // still below the ETH (15), lwIP (18) and WiFi (23) tasks
   if (xTaskCreatePinnedToCore(dnsTask, "dnsTask", 6144, NULL, 6, NULL, 1) != pdPASS) {
     snprintf(startupFailure, SF_LEN, STARTUP_FAIL "DNS worker not started");

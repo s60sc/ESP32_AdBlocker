@@ -25,7 +25,8 @@
   - T : Editable Text
   - X : Text input field not updated by app
 
-  s60sc 2022, 2024
+  s60sc 2022, 2024, 2026
+  with contributions from PoloB12
 */
 
 #include "appGlobals.h"
@@ -38,7 +39,7 @@ static char variable[FILE_NAME_LEN] = {0};
 static char value[IN_FILE_NAME_LEN] = {0};
 time_t currEpoch = 0;
 
-// local change: the configs vector is shared by httpd (status JSON, saves), statusCheckTask
+// the configs vector is shared by httpd (status JSON, saves), statusCheckTask
 // (download progress) and the ping task (extIP); sorting or a string reallocation during a read
 // could crash. Recursive because buildJsonString() -> updateAppStatus() -> updateConfigVect().
 static SemaphoreHandle_t cfgMutex() {
@@ -104,7 +105,7 @@ bool updateConfigVect(const char* variable, const char* value) {
   CfgLock lock;
   std::string thisKey(variable);
   std::string thisVal(value);
-  // local change: passwords live only in NVS and their variables; the vector (served by /status)
+  // passwords live only in NVS and their variables; the vector (served by /status)
   // holds asterisks of the same length - the Wi-Fi password used to be in the /status response
   if (isPassKey(thisKey)) thisVal.assign(thisVal.length(), '*');
   int keyPos = getKeyPos(thisKey);
@@ -156,7 +157,7 @@ static void loadVectItem(const std::string& keyValGrpLabel) {
 static void saveConfigVect();
 
 static void mergeDefaultConfigs() {
-  // local change: add keys that exist in the built-in defaults (appConfig) but not in configs.txt,
+  // add keys that exist in the built-in defaults (appConfig) but not in configs.txt,
   // so new settings appear after a firmware update without a CFG_VER bump (which wipes /data).
   // For existing keys refresh group, type and label (and the text of action buttons), keep the value.
   CfgLock lock;
@@ -765,7 +766,7 @@ void updateStatus(const char* variable, const char* _value, bool fromUser) {
   }
 }
 
-// local change: JSON is built with bounds and escaping. Unbounded sprintf of ~60 user supplied
+// JSON is built with bounds and escaping. Unbounded sprintf of ~60 user supplied
 // values (and quotes inside them) could overrun the 4 KB buffer or produce invalid JSON.
 static char* jsonEsc(char* p, char* end, const char* s) {
   while (*s && p < end - 6) {
@@ -935,7 +936,7 @@ static bool checkConfigFile() {
   }
   file.close();
   if (!goodFile) {
-#ifdef isAdBlocker
+#ifdef IS_ADBLOCKER
     // keep the user's custom block/allow list across a config reset
     String custom;
     File cf = STORAGE.open(CUSTOM_FILE_PATH, FILE_READ);
@@ -943,7 +944,7 @@ static bool checkConfigFile() {
 #endif
     deleteFolderOrFile(DATA_DIR);
     STORAGE.mkdir(DATA_DIR);
-#ifdef isAdBlocker
+#ifdef IS_ADBLOCKER
     if (custom.length()) {
       cf = STORAGE.open(CUSTOM_FILE_PATH, FILE_WRITE);
       if (cf) { cf.print(custom); cf.close(); LOG_INF("Kept %s across config reset", CUSTOM_FILE_PATH); }
@@ -960,7 +961,7 @@ bool loadConfig() {
   if (!res) res = checkConfigFile(); // to recreate file if deleted on first call
   if (res) {
     loadConfigVect();
-    mergeDefaultConfigs(); // local change
+    mergeDefaultConfigs();
     //showConfigVect();
     loadPrefs(); // overwrites any corresponding entries in config
     // load variables from stored config vector

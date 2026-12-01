@@ -20,7 +20,7 @@
 void setup() {
   bool res = utilsStartup();
   if (res) {
-    // local change: DNS starts even if network setup was incomplete (it binds all interfaces and
+    // DNS starts even if network setup was incomplete (it binds all interfaces and
     // serves as soon as an IP arrives); only safe mode after repeated crashes skips the app
     appNetworkEvents(); // the device's own lookups use the configured DNS servers from the first IP
     startNetwork();
