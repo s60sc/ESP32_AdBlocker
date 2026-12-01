@@ -12,6 +12,20 @@
 
 #define ALLOW_SPACES false // set true to allow whitespace in configs.txt key values
 
+// local change: Waveshare ESP32-S3-ETH (onboard W5500 over SPI, WS2812 on GPIO21).
+// Enable per build with: --build-property "compiler.cpp.extra_flags=-DBOARD_WAVESHARE_S3_ETH"
+// Pins are applied when netMode is Ethernet or Eth+AP (default netMode becomes Ethernet).
+#ifdef BOARD_WAVESHARE_S3_ETH
+#define ETH_CS   14
+#define ETH_INT  10
+#define ETH_RST  9
+#define ETH_SCLK 13
+#define ETH_MISO 12
+#define ETH_MOSI 11
+#define LED_GPIO_NUM 21
+#define USE_WS2812
+#endif
+
 // web server ports
 #define HTTP_PORT 80 // app access
 #define HTTPS_PORT 443 // secure app access
@@ -40,7 +54,7 @@
 #define IN_FILE_NAME_LEN 128
 #define JSON_BUFF_LEN (1024 * 4) // set big enough to hold json string
 #define MAX_CONFIGS 70 // > number of entries in configs.txt
-#define GITHUB_PATH "/s60sc/ESP32_AdBlocker/main"
+#define GITHUB_PATH "" // local change: web pages are built into the firmware (webPages.h), nothing to download
 #define CUSTOM_FILE_PATH DATA_DIR "/custom" TEXT_EXT
 
 #define STORAGE LittleFS // One of LittleFS or SD_MMC
@@ -58,7 +72,7 @@
 #define INCLUDE_MQTT false    // mqtt.cpp
 #define INCLUDE_TGRAM false   // telegram.cpp
 #define INCLUDE_CERTS false   // setupAssist.cpp (if using app https server)
-#define INCLUDE_WEBDAV true   // webDav.cpp (WebDAV protocol)
+#define INCLUDE_WEBDAV false  // webDav.cpp (WebDAV protocol) - local change: off, it gave any LAN host read/write of all files
 
 #define isAdBlocker // for app specific OTA and startup failure pages
 
@@ -115,6 +129,14 @@ enum class DevStatus : uint8_t { NA, STARTING, FAILURE, DOWNLOAD, READY, OFFLINE
 
 bool appSetup();
 void prepDNS();
+void dnsCacheInit(); // local change: allocate DNS cache before blocklist storage
+void dnsStats();     // local change: DNS counters to log (System button)
+// local change: callbacks from the #ifdef isAdBlocker hooks in the shared files
+bool appSpecificRequestCheck(httpd_req_t* req);                     // webServer.cpp checkAuth()
+esp_err_t appSpecificPageHandler(httpd_req_t* req, const char* name); // webServer.cpp, built-in pages
+void appNetworkEvents();                                             // .ino, before startNetwork()
+extern bool rebindProtect;              // local change: strip private addresses from public names
+extern char rebindAllow[IN_FILE_NAME_LEN]; // local change: comma separated domains exempt from rebind check
 void setLamp(DevStatus s);
 void setLamp(DevStatus s, Brightness b);
 
@@ -132,9 +154,10 @@ enum DnsResult : uint8_t {
   DNS_NODATA   = 4   // upstream RCODE 0, 0 answers   -> reply RCODE 0, ancount 0
 };
 
-bool isDomainBlocked(const char* domainName); // Normalizes name (incl. www.) and checks blocklist (thread-safe)
+bool isDomainBlocked(const char* domainName, bool* pausedHit = nullptr); // Normalizes name (incl. www.) and checks blocklist (thread-safe); pausedHit: listed but pause active
+bool blockingPaused(); // local change: timed pause active
 DnsResult checkBlocklist(const char* domainName, IPAddress& retIP); // Returns BLOCKED (retIP=0.0.0.0) or RESOLVED (not in list)
-DnsResult resolveDomainStatus(const char* domainName, IPAddress& retIP); // Upstream UDP resolve with cache/failover: RESOLVED, NXDOMAIN, NODATA, or SERVFAIL
+DnsResult resolveDomainStatus(const char* domainName, IPAddress& retIP); // Synchronous upstream UDP resolve (web UI): RESOLVED, NXDOMAIN, NODATA, or SERVFAIL
 IPAddress resolveDomain(const char* domainName); // Legacy wrapper: returns IP or 0.0.0.0 on any failure
 
 /******************** Global app declarations *******************/

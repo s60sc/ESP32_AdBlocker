@@ -676,7 +676,9 @@ static void setupLamp() {
   // setup lamp LED according to type
   if (!lampInit) {
     char val[10];
+    bool lampCfgChanged = false; // local change: only rewrite configs.txt when the board values differ
 #ifdef LED_GPIO_NUM
+    lampCfgChanged = (lampPin != LED_GPIO_NUM);
     lampPin = LED_GPIO_NUM;
     itoa(lampPin, val, 10);
 #if !defined(STANDALONE)
@@ -684,6 +686,7 @@ static void setupLamp() {
 #endif
 #endif // LED_GPIO_NUM
 #ifdef USE_WS2812
+    if (lampType != (int)LedType::WS2812) lampCfgChanged = true;
     lampType = (int)LedType::WS2812;
 #else
     if (lampType == 0) lampType = (int)LedType::Mono;
@@ -721,7 +724,7 @@ static void setupLamp() {
       lampInit = true;
       lampLevel > 0 ? setLamp(lampLevel) : setLamp((uint8_t)Brightness::Medium);
  #ifdef LED_GPIO_NUM
-      updateStatus("save", "0", true);
+      if (lampCfgChanged) updateStatus("save", "0", true);
  #endif
       LOG_INF("%s LED available on pin %d", lampStr, lampPin);
     }
@@ -846,7 +849,7 @@ static void statusCheckTask(void* parameter) {
   while (true) {
     // regular status checks
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    if (!dataFilesChecked) checkDataFiles();
+    checkDataFiles(); // local change: returns at once when done, retries a failed download
     if (appSetupDone) doAppPing(timeSynchronized);
     checkScheduledRestart();
 #if INCLUDE_MQTT
@@ -861,10 +864,13 @@ void runStatusCheck() {
 
 bool checkAppReady() {
   if (!DBG_ON) esp_log_level_set("*", ESP_LOG_NONE); // suppress ESP_LOG_ERROR messages
-  appSetupDone = startupFailure[0] ? false : true;
-  if (startupFailure[0]) LOG_WRN("%s", startupFailure);
-  appSetupDone ? setLamp(DevStatus::READY, lampLevel) : setLamp(DevStatus::FAILURE, Brightness::Low);
-  return appSetupDone;
+  // local change: a reported failure no longer clears appSetupDone - an app that sets it itself in
+  // appSetup() keeps its periodic retries (doAppPing) running after e.g. one failed boot download
+  bool ok = !startupFailure[0];
+  if (ok) appSetupDone = true;
+  if (!ok) LOG_WRN("%s", startupFailure);
+  ok ? setLamp(DevStatus::READY, lampLevel) : setLamp(DevStatus::FAILURE, Brightness::Low);
+  return ok;
 }
 
 bool utilsStartup() {

@@ -65,6 +65,13 @@ char timezone[FILE_NAME_LEN] = "GMT0";
 char ntpServer[MAX_HOST_LEN] = "pool.ntp.org";
 
 int netMode = 0; // 0=WiFi only, 1=Ethernet only, 2=Ethernet+AP
+// local change: only route AP clients into the LAN (NAPT) when the AP is password protected
+static inline bool apNaptAllowed() { return strlen(AP_Pass) >= 8; }
+static bool ethWaitLink = false; // local change: Ethernet chip up but no link/IP at boot, fell back to WiFi; restart when cable gives an IP
+static bool ethFallback = false;  // local change: Ethernet configured but failed at boot, running on WiFi
+static uint8_t pingFails = 0;     // local change: consecutive gateway ping failures
+#define PING_FAIL_LINK_DOWN 255
+
 
 #if CONFIG_IDF_TARGET_ESP32P4
 // Waveshare ESP32-P4-NANO onboard IP101GRI RMII PHY
@@ -166,9 +173,17 @@ static void onNetEvent(arduino_event_id_t event, arduino_event_info_t info) {
       }
       break;
     }
-    case ARDUINO_EVENT_WIFI_STA_GOT_IP: 
-      LOG_INF("Wifi Station IP, use '%s://%s' to connect", useHttps ? "https" : "http", formatIPstr()); 
+    case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+      LOG_INF("Wifi Station IP, use '%s://%s' to connect", useHttps ? "https" : "http", formatIPstr());
       if (pingHandle == NULL) startPing(); // Start ping monitor when IP is guaranteed
+#ifdef isAdBlocker
+      if (APstarted && netMode == 0 && ST_SSID[0]) {
+        // fallback hotspot no longer needed once the router is back
+        LOG_INF("Router connected again, stopping fallback hotspot");
+        WiFi.AP.end();
+        APstarted = false;
+      }
+#endif
       break;
     case ARDUINO_EVENT_WIFI_STA_LOST_IP: LOG_INF("Wifi Station lost IP"); break;
     case ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED: break;
@@ -185,8 +200,14 @@ static void onNetEvent(arduino_event_id_t event, arduino_event_info_t info) {
     case ARDUINO_EVENT_ETH_CONNECTED: LOG_INF("Ethernet connected, MAC: %s", ETH.macAddress().c_str()); break;
     case ARDUINO_EVENT_ETH_STOP: LOG_INF("Ethernet Stopped"); break;
     case ARDUINO_EVENT_ETH_GOT_IP: {
+      if (ethWaitLink) {
+        // local change: cable plugged in after a WiFi fallback, restart to run on Ethernet
+        ethWaitLink = false;
+        doRestart("Ethernet link now available");
+        break;
+      }
       LOG_INF("Ethernet IP, use '%s://%s' to connect", useHttps ? "https" : "http", formatIPstr()); 
-      if (netMode == 2) WiFi.AP.enableNAPT(true);
+      if (netMode == 2 && apNaptAllowed()) WiFi.AP.enableNAPT(true);
       if (pingHandle == NULL) startPing(); // Start ping monitor when IP is guaranteed
       break;
     }
@@ -232,7 +253,8 @@ static void setWifiAP() {
       // set static ip
       WiFi.AP.config(_ip, _gw, _sn);
     } 
-    WiFi.AP.enableNAPT(true);
+    if (apNaptAllowed()) WiFi.AP.enableNAPT(true);
+    else LOG_WRN("AP has no password: open for setup only, no routing to LAN. Set 'AP Mode Wifi Password'");
     WiFi.AP.create(AP_SSID, AP_Pass, WiFi.channel());
     // allow AP time to start
     uint32_t t0 = millis();
@@ -289,8 +311,7 @@ static bool startEth(bool firstcall) {
       // reset after ping failure
       ETH.end();
       // Give PHY time to fully de-assert
-      unsigned long phySettle = millis() + 5000; // 5 secs
-      while (millis() < phySettle) yield();
+      delay(5000); // local change: was a busy yield() loop that starved the idle task
     }
 #if CONFIG_IDF_TARGET_ESP32S3
     if (!ETH.begin(ETH_PHY_W5500,
@@ -340,6 +361,7 @@ static bool startEth(bool firstcall) {
     }
 #endif
 
+    if (hostName[0]) ETH.setHostname(hostName); // local change: show device name in router DHCP list
     // Apply static IP to Ethernet if configured in existing fields
     if (strlen(ST_ip) > 1) {
       IPAddress _ip, _gw, _sn, _ns1, _ns2;
@@ -362,12 +384,15 @@ static bool startEth(bool firstcall) {
   while (!ETH.linkUp() && millis() - startAttemptTime < 8000) delay(100);
   if (!ETH.linkUp()) {
     LOG_WRN("Ethernet link not up");
+    ethWaitLink = true;
     return false; // Abort early to prevent resource leaks
   }
   startAttemptTime = millis();
-  while (!ETH.localIP() && millis() - startAttemptTime < 8000) delay(100);
+  // local change: 30 s for DHCP (was 8 s) - slow routers / STP switches caused fallback + restart loops
+  while (!ETH.localIP() && millis() - startAttemptTime < 30000) delay(100);
   if (!ETH.localIP()) {
     LOG_WRN("Ethernet no IP yet");
+    ethWaitLink = true;
     return false; // Abort early to prevent resource leaks
   }
   setupMdnsHost();
@@ -425,7 +450,9 @@ static bool startWifi(bool firstcall = true) { // firstcall: true on initial inv
       WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN); // Options: WIFI_FAST_SCAN or WIFI_ALL_CHANNEL_SCAN; fast vs reliable - helps with hopping STA
       WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL); // Options: WIFI_CONNECT_AP_BY_SIGNAL or WIFI_CONNECT_AP_BY_SECURITY
       WiFi.persistent(false); // Disable NVS flash writes for Wi-Fi credentials.
-      WiFi.STA.setAutoReconnect(false); // Disable auto-reconnect to manage connection lifecycle manually.
+      // local change: auto-reconnect on - with it off the station never reconnected after a router
+      // reboot (startWifi(false) skips the connect block); pingTimeout() adds a manual reconnect
+      WiFi.STA.setAutoReconnect(true);
       WiFi.STA.setHostname(hostName); // Assign custom hostname for DHCP/DNS resolution.
       vTaskDelay(pdMS_TO_TICKS(1)); // Yield to allow Wi-Fi driver task to process initialization.
     }
@@ -495,12 +522,26 @@ static bool startWifi(bool firstcall = true) { // firstcall: true on initial inv
     }
   } 
 
+  if (!firstcall) wlStat = WiFi.STA.status(); // local change: was left at WL_NO_SSID_AVAIL, so the AP always started
+#ifdef isAdBlocker
+  // AdBlocker: start the hotspot only when needed - Eth+AP mode, no router configured (first-time
+  // setup), or allowAP set and the network failed. A fallback hotspot must have a password: an open
+  // one gave anyone in radio range the admin page whenever the router or cable was briefly down.
+  bool provisioning = !ST_SSID[0] && !ethFallback;
+  bool fallback = allowAP && (ethFallback || (ST_SSID[0] && wlStat != WL_CONNECTED));
+  if (fallback && !provisioning && netMode != 2 && strlen(AP_Pass) < 8) {
+    LOG_WRN("Fallback hotspot not started: set an AP Mode Wifi Password (8+ characters) to enable it");
+    fallback = false;
+  }
+  if (netMode == 2 || provisioning || fallback) {
+#else
   // Fallback to AP mode if STA connection failed or AP is explicitly allowed.
   if (allowAP ||
     wlStat == WL_NO_SSID_AVAIL ||
     wlStat == WL_CONNECT_FAILED ||
     wlStat == WL_DISCONNECTED ||
     wlStat == WL_IDLE_STATUS) {
+#endif
     setWifiAP(); // Configure and start Access Point for provisioning or fallback access.
     // Fix Silent Initialization Failure: Verify AP actually started and has an IP.
     // This prevents waiting indefinitely for an IP that will never arrive if WiFi.softAP() fails.
@@ -537,6 +578,7 @@ static void timeSyncCallback(struct timeval *tv) {
   // wait for local time to sync with NTP server
   LOG_INF("Time synced with NTP: %s, using timezone: %s", ntpServer, timezone);
   timeSynchronized = true;
+  runStatusCheck(); // local change: run checks waiting for a valid clock (e.g. HTTPS downloads) now, not at the next ping (~30 s)
 }
 
 // Helper to wait for network interface to become ready (synchronous barrier)
@@ -591,8 +633,9 @@ bool startNetwork(bool firstcall) {
       }
     } else {
       LOG_WRN("Ethernet start failed, falling back to WiFi");
-      ETH.end();
+      if (!ethWaitLink) ETH.end(); // local change: keep a started chip running to detect a later cable
       netMode = 0;
+      ethFallback = true;
       // Anti-pattern fix: Only disable NAPT if WiFi AP mode is currently active
       if (WiFi.getMode() == WIFI_AP || WiFi.getMode() == WIFI_AP_STA) {
         WiFi.AP.enableNAPT(false);
@@ -625,10 +668,10 @@ bool startNetwork(bool firstcall) {
   bool webServerReady = false;
   bool isAPMode = (netMode != 1) && (WiFi.getMode() == WIFI_AP || WiFi.getMode() == WIFI_AP_STA);
   
-  // Always enable the web server when in WiFi Access Point mode
-  if (networkReady || isAPMode) {
-    webServerReady = startWebServer();
-  }
+  // local change: always start the web server (binds all interfaces): a station that connects after
+  // the boot timeout, or a cable plugged in later, must still reach the page
+  (void)isAPMode;
+  webServerReady = startWebServer();
   
 #ifdef DEV_ONLY
   devCheck();
@@ -656,12 +699,14 @@ bool startNetwork(bool firstcall) {
         break;
       }
       // Yield to FreeRTOS scheduler
-      vTaskDelay(pdMS_TO_TICKS(1000)); 
+      vTaskDelay(pdMS_TO_TICKS(100)); // local change: was 1 s per check, delayed the app start
     }
   }
-  
+
   if (res) {
-    getExtIP();
+#ifndef isAdBlocker
+    getExtIP(); // AdBlocker: called after appSetup(), so it cannot delay the DNS start
+#endif
     LOG_INF("MAC Addr: %s", netMacAddress());
   }
   return res;
@@ -753,7 +798,11 @@ static void pingSuccess(esp_ping_handle_t hdl, void *args) {
     }
   }
   resetWatchDog(0, wifiTimeoutSecs * 1000 * 2);
-  if (dataFilesChecked) resetCrashLoop();
+  // local change: crash-loop flag is now cleared by a 2 min uptime timer (utilsLog.cpp)
+  if (pingFails) {
+    if (pingFails != PING_FAIL_LINK_DOWN) LOG_INF("Gateway answers ping again");
+    pingFails = 0;
+  }
   runStatusCheck();
 }
 
@@ -762,35 +811,41 @@ static void pingTimeout(esp_ping_handle_t hdl, void *args) {
   // but some routers may not respond to ping - https://github.com/s60sc/ESP32-CAM_MJPEG2SD/issues/221
   // so setting usePing to false ignores ping failure if connection still present
   resetWatchDog(0, wifiTimeoutSecs * 1000 * 2);
+  // local change: a single lost ping used to tear down the whole network (ETH.end/begin, web server
+  // and NTP restart, then fall back to WiFi + open AP if DHCP was slow), interrupting the app.
+  // esp_eth / DHCP and the WiFi driver recover link and address by themselves; act only when the
+  // problem persists, and on Ethernet never fall back to WiFi at runtime.
+  const uint8_t maxFails = 10; // ~6 min at the default 30 s interval
   if (netMode > 0) {
-    if (usePing) {
-      LOG_WRN("Failed to ping gateway, restart ethernet ...");
-      startNetwork(false);
+    if (!ETH.linkUp()) {
+      if (pingFails != PING_FAIL_LINK_DOWN) LOG_WRN("Ethernet link down, waiting for cable / switch");
+      pingFails = PING_FAIL_LINK_DOWN;
     } else {
-      if (netIsConnected()) runStatusCheck();
-      else {
-        LOG_WRN("Disconnected, restart ethernet ...");
-        startNetwork(false);
-      }
+      if (pingFails == PING_FAIL_LINK_DOWN) pingFails = 0;
+      if (!usePing && netIsConnected()) pingFails = 0; // router that ignores ping
+      else if (++pingFails >= maxFails) {
+        doRestart(netIsConnected() ? "Ethernet up but gateway unreachable" : "Ethernet link up but no IP address");
+      } else LOG_WRN("Gateway not answering ping (%u/%u)", pingFails, maxFails);
     }
-  } else {
-    if (ST_SSID[0]) {
-      wl_status_t wStat = WiFi.STA.status();
-      if (wStat != WL_NO_SSID_AVAIL && wStat != WL_NO_SHIELD) {
-        if (wStat == WL_CONNECTED && dataFilesChecked) resetCrashLoop(); // for routers that dont answer pings
-        if (usePing) {
-          LOG_WRN("Failed to ping gateway, restart wifi ...");
-          startWifi(false);
-        } else {
-          if (wStat == WL_CONNECTED) runStatusCheck();
-          else {
-            LOG_WRN("Disconnected, restart wifi ...");
-            startWifi(false);
-          }
-        }
+  } else if (ST_SSID[0]) {
+    wl_status_t wStat = WiFi.STA.status();
+    if (wStat != WL_CONNECTED) {
+      if (++pingFails % 4 == 1) {
+        LOG_WRN("WiFi not connected (%s), reconnecting ...", wifiStatusStr(wStat));
+        WiFi.STA.reconnect();
       }
-    }
+#ifdef isAdBlocker
+      if (allowAP && !APstarted && strlen(AP_Pass) >= 8 && pingFails >= 4) setWifiAP(); // fallback hotspot
+#endif
+    } else if (usePing) {
+      if (++pingFails >= 4) {
+        LOG_WRN("Failed to ping gateway, reconnecting WiFi ...");
+        WiFi.STA.reconnect();
+        pingFails = 0;
+      }
+    } else pingFails = 0;
   }
+  runStatusCheck();
 }
 
 static bool startPing() {

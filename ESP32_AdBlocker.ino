@@ -17,11 +17,15 @@
 
 #include "appGlobals.h"
 
-void setup() { 
+void setup() {
   bool res = utilsStartup();
-  if (res && startNetwork()) {
-    // start rest of services
-    appSetup();
+  if (res) {
+    // local change: DNS starts even if network setup was incomplete (it binds all interfaces and
+    // serves as soon as an IP arrives); only safe mode after repeated crashes skips the app
+    appNetworkEvents(); // the device's own lookups use the configured DNS servers from the first IP
+    startNetwork();
+    if (!safeMode) appSetup();
+    getExtIP(); // after DNS is up, it can take seconds
     checkMemory();
   }
   checkAppReady();
