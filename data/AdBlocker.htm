@@ -889,7 +889,7 @@
       <button class="tablinks active" name="AdBlocker" id="mainTab">AdBlocker</button>
       <button class="tablinks" name="ShowLog">Show Log</button>
       <button class="tablinks" name="EditConfig">Edit Config</button>
-      <button class="tablinks" name="OTAUpload">OTA Upload</button>
+      <button class="tablinks" name="OTAUpload" id="otaBtn">OTA Upload</button>
     </div>
 
     <div class="container">
@@ -916,11 +916,11 @@
             </div>
           </div>
           <table>
-            <tr class="section-header"><td colspan="2">Check or change a domain</td></tr>
+            <tr class="section-header"><td colspan="2">Check or change a domain, or change current Blocklist URL</td></tr>
             <tr class="stack-label">
               <td colspan="2">
-                Domain name
-                <span class="field-hint">Check if a domain is blocked, block it, or unblock (allow) it</span>
+                Domain name or Blocklist URL
+                <span class="field-hint">Check if a domain is blocked, block it, or unblock (allow) it, or press Reload Blocklist for new URL</span>
               </td>
             </tr>
             <tr class="stack-input">
@@ -1088,7 +1088,7 @@
       const tableOrder = {
         '0': ['ST_SSID', 'ST_Pass', 'ST_ip', 'ST_gw', 'ST_sn', 'ST_ns1', 'ST_ns2',
               'AP_SSID', 'AP_Pass', 'AP_ip', 'AP_gw', 'AP_sn', 'allowAP',
-              'Auth_Name', 'Auth_Pass', 'hostName', 'wifiTimeoutSecs', 'usePing', 'useSecure'],
+              'Auth_Name', 'Auth_Pass', 'hostName', 'wifiTimeoutSecs', 'wifiPower', 'usePing', 'useSecure'],
         '1': ['fileURL2', 'fileURL3', 'alarmHour', 'useSnap', 'maxDomains', 'minMemory', 'maxDomLen',
               'rebindOn', 'rebindOk', 'timezone', 'formatIfMountFailed',
               'lampPin', 'lampType', 'lampActiveHi', 'lampLevel'],
@@ -1171,6 +1171,27 @@
       }
 
       /*********** OTA Upload tab ***********/
+  
+      function showTab(name, btn) {
+        document.querySelectorAll('.tabcontent').forEach(t => t.style.display = 'none');
+        document.querySelectorAll('.tablinks').forEach(b => b.classList.remove('active'));
+        document.getElementById(name).style.display = 'block';
+        if (btn) btn.classList.add('active');
+      }
+      
+      document.getElementById('otaBtn').addEventListener('click', async (e) => {
+        // either server returns a web page (USE_EMBEDDED = false) or the built in tab is used
+        const btn = e.currentTarget;
+        try {
+          const res = await fetch('/web?OTA.htm', { cache: 'no-store' });
+          const type = res.headers.get('Content-Type') || '';
+          if (res.ok && type.includes('text/html')) {
+            window.location.href = '/web?OTA.htm'; // server has the page
+            return;
+          }
+        } catch (err) { /* network error: fall through */ }
+        showTab('OTAUpload', btn);  // fallback: built-in tab
+      });
 
       function setOtaStatus(text, cls = '') {
         const el = $('#otaStatus');

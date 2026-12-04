@@ -65,7 +65,7 @@
               } catch (err) {
                 console.error("Invalid WS JSON:", data, err);
               }
-            } else if (data.startsWith("#")) customWsMsg(data);
+            } else if (data.startsWith("#")) customSvrMsg(data);
             else {
               if (data.endsWith("\n")) data = data.slice(0, -1); // remove newline
               if (data.endsWith("~")) {
@@ -75,6 +75,10 @@
               showLog(data, false);
             }
           }
+        }
+        
+        function applyMessageCmd(msgData) {
+          customSvrMsg(msgData);
         }
 
         // JSON handlers
@@ -199,13 +203,19 @@
               applyMessageData(event.data);
             });
             
+            eventSource.addEventListener('cmd', (event) => {
+              // server command
+              applyMessageCmd(event.data);
+            });
+            
             // unhandled events
             eventSource.onerror = (err) => {
+              // 0 = CONNECTING (browser is auto-retrying), 1 = OPEN, 2 = CLOSED (fatal, won't retry)
               if (eventSource && eventSource.readyState === EventSource.CLOSED) {
                 console.warn("SSE connection closed, reconnecting...");
                 setTimeout(() => { if (!document.hidden) startEventSource(); }, 5000); // reopened on visible
               }
-            };
+            }
           }
         }
 
@@ -906,7 +916,7 @@
           let valCntr = 0;
           switch (type.charAt(0)) {
             case 'A': // action button
-              return '<svg class="svgCols nochange"><rect class="buttonRect" tabindex="0"/><text id="' + k + '" class="midText" text-anchor="middle" dominant-baseline="middle">' + v + '</text></svg>';
+              return '<svg class="svgCols nochange"><rect class="buttonRect" tabindex="0"/><text id="' + k + '" class="btnText" text-anchor="start" dominant-baseline="middle">' + v + '</text></svg>';
             case 'B': // B:lab1:lab2:etc
               // radio button group
               type.substring(2).split(":").forEach(opt => {
