@@ -32,7 +32,8 @@
 #include "appGlobals.h"
 #include <charconv> // Required for std::from_chars
 
-static std::vector<std::vector<std::string>> configs;
+using Entry = std::vector<std::string>;
+static std::vector<Entry> configs;
 static Preferences prefs; 
 static char appId[16];
 static char variable[FILE_NAME_LEN] = {0};
@@ -73,8 +74,11 @@ static bool getNextKeyVal() {
 void showConfigVect() {
   for (const std::vector<std::string>& innerVector : configs) {
     // Print each element of the inner vector
-    for (const std::string& element : innerVector) esp_rom_printf("%s,", element.c_str());
-    esp_rom_printf("\n"); // Add a newline after each inner vector
+    for (const std::string& element : innerVector) {
+      LOG_RAW("%s,", element.c_str()); 
+      delay(10);
+    }
+    logLine(); // Add a newline after each inner vector
   }
 }
 
@@ -116,7 +120,7 @@ bool updateConfigVect(const char* variable, const char* value) {
       configs[keyPos][1] = thisVal;
       if (psramFound()) heap_caps_malloc_extmem_enable(MAX_RAM);
     }
-    return true;    
+    return true;
   }
   return false; 
 }
@@ -135,70 +139,151 @@ bool retrieveConfigVal(const char* variable, char* value) {
   return false; 
 }
 
-static void loadVectItem(const std::string& keyValGrpLabel) {
-  // extract a config tokens from input and load into configs vector
-  // comprises key : val : group : type : label
-  const int tokens = 5;
-  std::string token[tokens];
-  int i = 0;
-  if (keyValGrpLabel.length()) {
-    std::istringstream ss(keyValGrpLabel);
-    while (std::getline(ss, token[i++], DELIM));
-    if (i != tokens+1) LOG_ERR("Unable to parse '%s', len %u", keyValGrpLabel.c_str(), keyValGrpLabel.length());
-    else {
-      if (!ALLOW_SPACES) token[1].erase(std::remove(token[1].begin(), token[1].end(), ' '), token[1].end());
-      if (token[tokens-1][token[tokens-1].size() - 1] == '\r') token[tokens-1].erase(token[tokens-1].size() - 1);
-      configs.push_back({token[0], token[1], token[2], token[3], token[4]});
+static bool loadVectItem(std::string_view keyValGrpLabel) {
+  // Return early if input is empty to avoid unnecessary processing.
+  if (keyValGrpLabel.empty()) {
+    return false;
+  }
+
+  constexpr size_t tokens = 5;
+  std::array<std::string_view, tokens> views;
+  
+  size_t start = 0;
+  size_t count = 0;
+  
+  // Parse tokens manually to avoid std::istringstream heap allocation overhead.
+  for (size_t i = 0; i < keyValGrpLabel.length() && count < tokens; ++i) {
+    if (keyValGrpLabel[i] == DELIM) {
+      views[count++] = keyValGrpLabel.substr(start, i - start);
+      start = i + 1;
     }
   }
-  if (configs.size() > MAX_CONFIGS) LOG_ERR("Config file entries: %u exceed max: %u", configs.size(), MAX_CONFIGS);
+  
+  // Capture the final token (handles cases with fewer than 'tokens' delimiters).
+  if (count < tokens) {
+    views[count++] = keyValGrpLabel.substr(start);
+  }
+
+  // Validate that exactly the expected number of tokens were found.
+  if (count != tokens) {
+    LOG_ERR("Unable to parse config line, len %u", static_cast<unsigned int>(keyValGrpLabel.length()));
+    return false;
+  }
+
+  // Materialize views into owned strings for modification and storage.
+  std::string t0(views[0]);
+  std::string t1(views[1]);
+  std::string t2(views[2]);
+  std::string t3(views[3]);
+  std::string t4(views[4]);
+
+  // Remove spaces from the value token if not allowed.
+  if (!ALLOW_SPACES) {
+    t1.erase(std::remove(t1.begin(), t1.end(), ' '), t1.end());
+  }
+
+  // Safely remove trailing carriage return from the label token.
+  if (!t4.empty() && t4.back() == '\r') {
+    t4.pop_back();
+  }
+
+  // Enforce maximum capacity limit before insertion to prevent heap exhaustion.
+  if (configs.size() >= MAX_CONFIGS) {
+    LOG_ERR("Config file entries: %u exceed max: %u", 
+            static_cast<unsigned int>(configs.size() + 1), 
+            static_cast<unsigned int>(MAX_CONFIGS));
+    return false;
+  }
+
+  // Use move semantics to transfer ownership and avoid redundant string copies.
+  configs.push_back({std::move(t0), std::move(t1), std::move(t2), std::move(t3), std::move(t4)});
+  return true;
 }
 
 static void saveConfigVect();
 
-static void mergeDefaultConfigs() {
-  // add keys that exist in the built-in defaults (appConfig) but not in configs.txt,
-  // so new settings appear after a firmware update without a CFG_VER bump (which wipes /data).
-  // For existing keys refresh group, type and label (and the text of action buttons), keep the value.
-  CfgLock lock;
-  std::istringstream ss(appConfig);
-  std::string line;
-  int added = 0, refreshed = 0;
-  if (psramFound()) heap_caps_malloc_extmem_enable(MIN_RAM);
-  while (std::getline(ss, line)) {
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    size_t d = line.find(DELIM);
-    if (line.empty() || d == std::string::npos || d == 0) continue;
-    int pos = getKeyPos(line.substr(0, d));
-    if (pos >= 0) {
-      std::string t[5];
-      std::istringstream ls(line);
-      int n = 0;
-      while (n < 5 && std::getline(ls, t[n], DELIM)) n++;
-      if (n < 5) continue;
-      std::vector<std::string>& row = configs[pos];
-      bool btn = (t[3] == "A");
-      // values loaded from file have their spaces stripped; compare the same way or this
-      // rewrites configs.txt on every boot (e.g. button "Stop Load" vs stored "StopLoad")
-      if (!ALLOW_SPACES) t[1].erase(std::remove(t[1].begin(), t[1].end(), ' '), t[1].end());
-      if (row[2] != t[2] || row[3] != t[3] || row[4] != t[4] || (btn && row[1] != t[1])) {
-        row[2] = t[2];
-        row[3] = t[3];
-        row[4] = t[4];
-        if (btn) row[1] = t[1];
-        refreshed++;
-      }
-      continue;
+static Entry splitRange(const char *b, const char *e) {
+  Entry fields;
+  const char *start = b;
+  for (const char *p = b; p < e; ++p) {
+    if (*p == DELIM) {
+      fields.emplace_back(start, p);
+      start = p + 1;
     }
-    loadVectItem(line);
-    std::sort(configs.begin(), configs.end(), [] (const std::vector<std::string> &a, const std::vector<std::string> &b) {
-      return a[0] < b[0];});
-    LOG_INF("Added new config setting %s", line.substr(0, d).c_str());
-    added++;
   }
+  fields.emplace_back(start, e);
+  return fields;
+}
+
+static void stripWhitespace(std::string &s) {
+  s.erase(std::remove_if(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c); }), s.end());
+}
+
+
+static void mergeDefaultConfigs() {
+  // compare entries that exist in built-in appConfig with configs vector containing configs.txt
+  // update entries that already exist, add any new entries, delete any obsolete entries
+  CfgLock lock;
+  if (psramFound()) heap_caps_malloc_extmem_enable(MIN_RAM);
+
+  // track obsolote entries for deletion
+  std::unordered_map<std::string, size_t> index;
+  index.reserve(configs.size());
+  for (size_t i = 0; i < configs.size(); ++i) index[configs[i][0]] = i;
+  std::vector<bool> seen(configs.size(), false);
+
+  const char *p = appConfig;
+  while (*p) {
+    // read each line of appConfig in turn
+    const char *lineEnd = p;
+    while (*lineEnd && *lineEnd != '\n') ++lineEnd;
+    const char *b = p;
+    const char *e = lineEnd;
+    while (b < e && std::isspace((unsigned char)*b)) ++b;
+    while (e > b && std::isspace((unsigned char)*(e - 1))) --e;
+    if (b < e) {
+      // valid appConfig line
+      Entry fields = splitRange(b, e);
+      if (fields.size() >= 2) {
+        auto it = index.find(fields[0]);
+        if (it != index.end()) {
+          // Existing key: overwrite all fields except the existing value
+          Entry &old = configs[it->second];
+          if (old.size() > 1 && !old[1].empty()) fields[1] = std::move(old[1]); // retain old value if present
+          else if (!ALLOW_SPACES) stripWhitespace(fields[1]); // use new value if no old value defined
+          old = std::move(fields);
+          seen[it->second] = true;
+        } else {
+          // New key - add
+          if (!ALLOW_SPACES) stripWhitespace(fields[1]);
+          std::string key = fields[0];            // copy before the move
+          configs.push_back(std::move(fields));
+          seen.push_back(true);
+          index.emplace(std::move(key), configs.size() - 1);
+        }
+      }
+    }
+    p = *lineEnd ? lineEnd + 1 : lineEnd;
+  }
+
+  // delete obsolete entries
+  size_t out = 0;
+  for (size_t i = 0; i < configs.size(); ++i) {
+    if (seen[i]) {
+      if (out != i) configs[out] = std::move(configs[i]);
+      ++out;
+    }
+  }
+  configs.resize(out);
+  configs.shrink_to_fit();
+
+  // sort and save updated vector to configs file
+  std::sort(configs.begin(), configs.end(), [] (
+    const std::vector<std::string> &a, const std::vector<std::string> &b) {
+    return a[0] < b[0];}
+  );
   if (psramFound()) heap_caps_malloc_extmem_enable(MAX_RAM);
-  if (refreshed) LOG_INF("Updated label / group of %d config settings", refreshed);
-  if (added || refreshed) saveConfigVect();
+  saveConfigVect();
 }
 
 static void saveConfigVect() {
@@ -230,9 +315,11 @@ static bool loadConfigVect() {
   configs.reserve(MAX_CONFIGS);
   // extract each config line from file
   File file = STORAGE.open(CONFIG_FILE_PATH, FILE_READ);
+  bool res = true;
   while (file.available()) {
     String configLineStr = file.readStringUntil('\n');
-    if (configLineStr.length()) loadVectItem(configLineStr.c_str());
+    if (configLineStr.length()) res = loadVectItem(configLineStr.c_str());
+    if (!res) break;
   } 
   // sort vector by key (element 0 in row)
   std::sort(configs.begin(), configs.end(), [] (
@@ -693,6 +780,9 @@ void updateStatus(const char* variable, const char* _value, bool fromUser) {
     case murmur3_32("wifiTimeoutSecs"):
       wifiTimeoutSecs = intVal;
       break;
+    case murmur3_32("wifiPower"):
+      wifiPower = (bool)intVal;
+      break;
     case murmur3_32("usePing"):
       usePing = (intVal != 0);
       break;
@@ -876,11 +966,31 @@ void initStatus(int cfgGroup, int delayVal) {
   }
 }
 
+static bool generatedDefaults() {
+  // add generated fields not in appConfig
+  File file = STORAGE.open(CONFIG_FILE_PATH, FILE_APPEND);
+  if (file) {
+    sprintf(hostName, "%s_%012llX", APP_NAME, ESP.getEfuseMac());
+    char cfg[100];
+    sprintf(cfg, "appId~%s~99~T~na\n", APP_NAME);
+    file.write((uint8_t*)cfg, strlen(cfg));
+    sprintf(cfg, "hostName~%s~%d~T~Device host name\n", hostName, HOSTNAME_GRP);
+    file.write((uint8_t*)cfg, strlen(cfg));
+    sprintf(cfg, "AP_SSID~%s~0~T~AP SSID name\n", hostName);
+    file.write((uint8_t*)cfg, strlen(cfg));
+    sprintf(cfg, "cfgVer~%u~99~T~na\n", CFG_VER);
+    file.write((uint8_t*)cfg, strlen(cfg));
+    file.close();
+    return true;
+  } else LOG_WRN("Failed to update file %s", CONFIG_FILE_PATH);
+  return false;
+}
+
 static bool checkConfigFile() {
   // check config file exists
   File file;
   if (!STORAGE.exists(CONFIG_FILE_PATH)) {
-    // create from default in appGlobals.h
+    // create new file from default in appGlobals.cpp
     file = STORAGE.open(CONFIG_FILE_PATH, FILE_WRITE);
     if (file) {
       // apply initial defaults
@@ -892,23 +1002,15 @@ static bool checkConfigFile() {
         p += toWrite;
         cfgLen -= toWrite;
       }
-      sprintf(hostName, "%s_%012llX", APP_NAME, ESP.getEfuseMac());
-      char cfg[100];
-      sprintf(cfg, "appId~%s~99~~na\n", APP_NAME);
-      file.write((uint8_t*)cfg, strlen(cfg));
-      sprintf(cfg, "hostName~%s~%d~T~Device host name\n", hostName, HOSTNAME_GRP);
-      file.write((uint8_t*)cfg, strlen(cfg));
-      sprintf(cfg, "AP_SSID~%s~0~T~AP SSID name\n", hostName);
-      file.write((uint8_t*)cfg, strlen(cfg));
-      sprintf(cfg, "cfgVer~%u~99~T~na\n", CFG_VER);
-      file.write((uint8_t*)cfg, strlen(cfg));
       file.close();
-      LOG_INF("Created %s from local store", CONFIG_FILE_PATH);
-      return true;
-    } else {
-      LOG_WRN("Failed to create file %s", CONFIG_FILE_PATH);
-      return false;
+      // add generated data
+      if (generatedDefaults()) {
+        LOG_INF("Created %s from local store", CONFIG_FILE_PATH);
+        return true;
+      } 
     }
+    LOG_WRN("Failed to create file %s", CONFIG_FILE_PATH);
+    return false;
   }
 
   // file exists, check if valid
@@ -920,16 +1022,25 @@ static bool checkConfigFile() {
   } else {
     // check file contents are valid
     loadConfigVect();
-    if (!retrieveConfigVal("cfgVer", appId)) goodFile = false; // obsolete config file
-    else if (atoi(appId) != CFG_VER) goodFile = false; // outdated config file
-    if (!goodFile) LOG_WRN("Delete old %s", CONFIG_FILE_PATH);
-    else {
+    delay(100);
+    retrieveConfigVal("appId", appId);
+
+    if (strcmp(appId, APP_NAME)) {
       // cleanup storage if config file for different app
-      retrieveConfigVal("appId", appId);
-      if (strcmp(appId, APP_NAME)) {
-        LOG_WRN("Delete invalid %s, expected %s, got %s", CONFIG_FILE_PATH, APP_NAME, appId);
-        savePrefs(false);
-        goodFile = false;
+      LOG_WRN("Delete invalid %s, expected %s, got %s", CONFIG_FILE_PATH, APP_NAME, appId);
+      savePrefs(false);
+      goodFile = false;
+    }
+    if (goodFile) {
+      if (!retrieveConfigVal("cfgVer", appId)) {
+        goodFile = false; // obsolete config file
+        LOG_WRN("Delete obsolete %s", CONFIG_FILE_PATH);
+      } else if (atoi(appId) != CFG_VER) {
+        // outdated config file, update it
+        mergeDefaultConfigs();
+        saveConfigVect();
+        generatedDefaults();
+        LOG_INF("Updated old %s", CONFIG_FILE_PATH);
       }
     }
     configs.clear();
@@ -938,16 +1049,14 @@ static bool checkConfigFile() {
   if (!goodFile) {
 #ifdef IS_ADBLOCKER
     // keep the user's custom block/allow list across a config reset
-    String custom;
-    File cf = STORAGE.open(CUSTOM_FILE_PATH, FILE_READ);
-    if (cf) { custom = cf.readString(); cf.close(); }
+    if (STORAGE.exists(CUSTOM_FILE_PATH)) STORAGE.rename(CUSTOM_FILE_PATH, CUSTOM_FILE_NAME);
 #endif
     deleteFolderOrFile(DATA_DIR);
     STORAGE.mkdir(DATA_DIR);
 #ifdef IS_ADBLOCKER
-    if (custom.length()) {
-      cf = STORAGE.open(CUSTOM_FILE_PATH, FILE_WRITE);
-      if (cf) { cf.print(custom); cf.close(); LOG_INF("Kept %s across config reset", CUSTOM_FILE_PATH); }
+    if (STORAGE.exists(CUSTOM_FILE_NAME)) {
+      STORAGE.rename(CUSTOM_FILE_NAME, CUSTOM_FILE_PATH);
+      LOG_INF("Kept %s across config reset", CUSTOM_FILE_PATH);
     }
 #endif
   }
@@ -961,7 +1070,6 @@ bool loadConfig() {
   if (!res) res = checkConfigFile(); // to recreate file if deleted on first call
   if (res) {
     loadConfigVect();
-    mergeDefaultConfigs();
     //showConfigVect();
     loadPrefs(); // overwrites any corresponding entries in config
     // load variables from stored config vector

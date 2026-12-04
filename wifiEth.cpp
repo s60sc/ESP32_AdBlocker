@@ -56,6 +56,7 @@ char Auth_Pass[MAX_PWD_LEN] = "";
 int responseTimeoutSecs = 10; // time to wait for FTP or SMTP response
 bool allowAP = true;  // set to true to allow AP to startup if cannot connect to STA (router)
 uint32_t wifiTimeoutSecs = 30; // how often to check wifi status
+bool wifiPower = false; // 15dbm
 static bool APstarted = false;
 esp_ping_handle_t pingHandle = NULL;
 bool usePing = true;
@@ -446,7 +447,8 @@ static bool startWifi(bool firstcall = true) { // firstcall: true on initial inv
 #else
       WiFi.setSleep(true); // Setup modem sleep to configure association latency(Options: true/WIFI_PS_MIN_MODEM - for energy efficiency, false/WIFI_PS_NONE - for stable ping.
 #endif
-      WiFi.setTxPower(WIFI_POWER_15dBm); // Set the Wi-Fi transmit power(range vs energy efficiency). Options: WIFI_POWER_19_5dBm, WIFI_POWER_15dBm, WIFI_POWER_8_5dBm, WIFI_POWER_2dBm, etc ...(see the documentation)
+      // Set the Wi-Fi transmit power(range vs energy efficiency). Options: WIFI_POWER_19_5dBm, WIFI_POWER_15dBm, WIFI_POWER_8_5dBm, WIFI_POWER_2dBm, etc
+      wifiPower ? WiFi.setTxPower(WIFI_POWER_19_5dBm) : WiFi.setTxPower(WIFI_POWER_15dBm);
       WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN); // Options: WIFI_FAST_SCAN or WIFI_ALL_CHANNEL_SCAN; fast vs reliable - helps with hopping STA
       WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL); // Options: WIFI_CONNECT_AP_BY_SIGNAL or WIFI_CONNECT_AP_BY_SECURITY
       WiFi.persistent(false); // Disable NVS flash writes for Wi-Fi credentials.
@@ -875,8 +877,8 @@ void stopPing() {
   }
 }
 
-#define EXT_IP_HOST "ipwhois.app"
-#define EXT_IP_PATH "/json"
+#define EXT_IP_HOST "ipwho.is"
+#define EXT_IP_PATH "/"
 char extIP[MAX_IP_LEN] = "Not assigned"; // router external IP
 bool doGetExtIP = true;
 
@@ -901,6 +903,7 @@ void getExtIP() {
               updateStatus("save", "0");
               externalAlert("External IP changed", extIP);
             } else LOG_INF("External IP: %s", extIP);
+            setExtIP = false;
           } else LOG_WRN("'ip' field not present");
           
           if (getJsonValue(payload.c_str(), "latitude", jsonVal)) latLon[0] = atof(jsonVal);

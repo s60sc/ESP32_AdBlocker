@@ -10,7 +10,7 @@
 #error Must be compiled with arduino-esp32 core v3.1.1 or higher
 #endif
 
-#if __has_include("../devUtilities.cpp")
+#if (__has_include("../devUtilities.cpp") || __has_include("./devUtilities.cpp"))
 #define DEV_ONLY
 #endif
 #ifdef DEV_ONLY
@@ -55,6 +55,7 @@
 #include <esp_https_server.h>
 #include "esp_sntp.h"
 #include "driver/uart.h"
+#include <atomic>
 
 // ADC
 #define ADC_ATTEN ADC_11db
@@ -178,7 +179,7 @@ bool handleWebDav(httpd_req_t* rreq);
 void initStatus(int cfgGroup, int delayVal);
 bool isPathTraversal(const char* path);
 void killSocket(int skt = -99);
-bool getJsonValue(const char* json, const char* key, char* value, const char* nestedKey = nullptr, int occurrence = 1, size_t valueSize = 0);
+bool getJsonValue(const char* json, const char* key, char* value, const char* nestedKey = nullptr, int occurrence = 1);
 void listBuff(const uint8_t* b, size_t len); 
 bool listDir(const char* fname, char* jsonBuff, size_t jsonBuffLen, const char* extension);
 void loadCerts();
@@ -305,6 +306,7 @@ extern char Auth_Pass[];
 extern int responseTimeoutSecs; // how long to wait for remote server in secs
 extern bool allowAP; // set to true to allow AP to startup if cannot reconnect to STA (router)
 extern uint32_t wifiTimeoutSecs; // how often to check wifi status
+extern bool wifiPower;
 extern uint8_t percentLoaded;
 extern int refreshVal;
 extern bool dataFilesChecked;
@@ -551,7 +553,7 @@ static inline void logSubmit(logLevel_t level, const char* timestamp, const char
 #define LOG_CMD(fmt, ...) LOG_SUBMIT(LOG_LEVEL_COMMAND, fmt, ##__VA_ARGS__)
 #define LOG_PRT(buff, bufflen) log_print_buf((const uint8_t*)buff, bufflen)
 
-// function call backtrace for decoding
+// function call backtrace for decoding, frames is number indicating depth limit
 #define LOG_TRC(frames) \
   do { \
   Serial.setDebugOutput(true);  \

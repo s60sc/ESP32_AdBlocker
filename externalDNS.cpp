@@ -35,16 +35,17 @@
 
 #define DNS_DEFAULT_PORT   53
 #define MAX_HOSTNAME       256    // longest name we accept from clients
-#define RESOLVE_TIMEOUT_MS 800    // synchronous path, per upstream server
+#define RESOLVE_TIMEOUT_MS 2000   // synchronous path, per upstream server
 #define MAX_PKT            1500   // receive buffer, one ethernet frame
 #define EDNS_MAX           1232   // max EDNS UDP payload advertised upstream (no IP reassembly)
 #define PLAIN_MAX          512    // reply limit for clients without EDNS
 #define MAX_PENDING        128    // concurrent upstream queries (match RXQ_LEN, else bursts get SERVFAIL)
 #define RXQ_LEN            128    // received datagrams waiting for dnsTask (64 dropped bursts > 64 on Ethernet)
 #define QUERY_MAX          540    // stored forwarded query (client query + added OPT)
-#define UP_TIMEOUT_MS      800    // per upstream attempt
+#define UP_TIMEOUT_MS      2000   // per upstream attempt
 #define UP_TRIES           2      // attempts per query (primary, then other server)
 #define SWAP_AFTER         3      // consecutive timeouts before swapping primary server
+#define UP_REBIND_COOLDOWN_MS 15000 // min interval between upstream UDP socket rebinds
 #if CONFIG_IDF_TARGET_ESP32
 #define CACHE_SLOTS        128     // ESP32 usually have 4MB PSRAM
 #else
@@ -118,8 +119,35 @@ static uint8_t srvTimeouts[2] = {0, 0};
 static uint32_t statQueries = 0, statHits = 0, statForwarded = 0, statTimeouts = 0, statRebind = 0;
 bool rebindProtect = true;
 char rebindAllow[IN_FILE_NAME_LEN] = "plex.direct";
-
 static uint8_t txbuf[MAX_PKT];
+static uint8_t swapCount = 0;
+static uint32_t lastRebindMs = 0;
+static struct udp_pcb* udpOpen(uint16_t port, void* arg);
+
+static void rebindUpstreamPcb() {
+  // Rebind helper & serverTimedOut()
+  uint32_t now = millis();
+  if (now - lastRebindMs < UP_REBIND_COOLDOWN_MS) return;
+  lastRebindMs = now;
+  uint16_t oldPort = 0, newPort = 0;
+  LOCK_TCPIP_CORE();
+  struct udp_pcb* next = udpOpen(0, (void*)1);
+  if (next) {
+    if (upPcb) {
+      oldPort = upPcb->local_port;
+      udp_remove(upPcb);
+    }
+    upPcb = next;
+    newPort = upPcb->local_port;
+  }
+  UNLOCK_TCPIP_CORE();
+  if (next) {
+    srvTimeouts[0] = 0;
+    srvTimeouts[1] = 0;
+    swapCount = 0;
+    LOG_WRN("Rebound DNS upstream UDP socket (port %u -> %u) after repeated timeouts", oldPort, newPort);
+  }
+}
 
 static void udpSend(struct udp_pcb* pcb, const uint8_t* data, int len, const Peer* to) {
   // send from dnsTask: raw API needs the lwIP core lock
@@ -465,10 +493,17 @@ static void failPending(Pending* p) {
 static void serverTimedOut(int srv) {
   statTimeouts++;
   if (srvTimeouts[srv] < 255) srvTimeouts[srv]++;
-  if (srv == primarySrv && srvTimeouts[srv] >= SWAP_AFTER && otherServer(srv) != srv) {
-    primarySrv = 1 - srv;
-    srvTimeouts[primarySrv] = 0;
-    LOG_WRN("DNS upstream %s not responding, switching to %s", srv ? ST_ns2 : ST_ns1, primarySrv ? ST_ns2 : ST_ns1);
+  bool hasAlt = otherServer(srv) != srv;
+  if (srv == primarySrv && srvTimeouts[srv] >= SWAP_AFTER) {
+    if (hasAlt) {
+      primarySrv = 1 - srv;
+      srvTimeouts[primarySrv] = 0;
+      if (swapCount < 255) swapCount++;
+      LOG_WRN("DNS upstream %s not responding, switching to %s", srv ? ST_ns2 : ST_ns1, primarySrv ? ST_ns2 : ST_ns1);
+      if (swapCount >= 2) rebindUpstreamPcb();
+    } else {
+      rebindUpstreamPcb();
+    }
   }
 }
 
@@ -519,6 +554,7 @@ static void handleUpstream(uint8_t* r, int len, const Peer* from) {
   int qEnd = questionEnd(r, len);
   if (qEnd < 0 || !sameQuestion(r, qEnd, p->query, p->qEnd)) return;
   srvTimeouts[p->srv] = 0;
+  swapCount = 0;
 
   uint8_t rcode = r[3] & 0x0F;
   if ((rcode == 2 || rcode == 5) && p->tries < UP_TRIES && otherServer(p->srv) != p->srv) {

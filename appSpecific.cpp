@@ -1721,7 +1721,7 @@ esp_err_t appSpecificSustainHandler(httpd_req_t* req) {
 }
 
 void externalAlert(const char* subject, const char* message) {
-  // alert any configured external servers
+  LOG_INF("%s: %s", subject, message);
 }
 
 bool appDataFiles() {
@@ -1787,6 +1787,7 @@ Auth_Name~~0~T~Web page user name (optional)
 Auth_Pass~~0~T~Web page password (optional, recommended)
 formatIfMountFailed~0~1~C~Format File System on Failure
 wifiTimeoutSecs~30~0~N~Network check interval (secs)
+wifiPower~0~0~C~Wifi Power 15dBm <> 19.5dBm
 usePing~1~0~C~Restart network if router stops answering ping
 alarmHour~4~1~N~Daily blocklist update hour (0-23)
 )~"
@@ -1838,18 +1839,6 @@ lampLevel~2~1~R:0:4:1~Led brightness (0 off)
 
 // adBlocker specific webpages: standalone OTA page (setup mode, the main page has an OTA tab)
 // and startup failure page, same style as the main page
-
-#if USE_EMBEDDED
- #define OTA_INSERT1 R"~( <input type="file" name="otafile" id="otafile" accept=".bin,.pem,.txt" onchange="otaUploadFile(this.files[0])"> )~"
- #define OTA_INSERT2 R"~( \
-        if (/\.(html?|js|css)$/i.test(file.name)) { \
-          setStatus("Web pages are built into the firmware - upload the firmware .bin instead", 'err'); \
-          return; \
-        } )~"
-#else
- #define OTA_INSERT1 R"~( <input type="file" name="otafile" id="otafile" accept="*.*" onchange="otaUploadFile(this.files[0])"> )~"
- #define OTA_INSERT2  
-#endif
 
 const char* otaPage_html = R"~(
 <!DOCTYPE html>
@@ -2023,9 +2012,7 @@ const char* otaPage_html = R"~(
           <label class="upload-box" for="otafile" id="dropBox">
             <span class="upload-btn">Choose file</span>
             <span class="upload-hint">or drop it here &ndash; the upload starts as soon as a file is selected</span>
-)~" 
-            OTA_INSERT1 
-R"~( 
+            <input type="file" name="otafile" id="otafile" accept="*.*" onchange="otaUploadFile(this.files[0])">
           </label>
           <div class="progress-wrap">
             <progress id="progressOta" value="0" max="100"></progress>
@@ -2062,9 +2049,6 @@ R"~(
       async function otaUploadFile(file) {
         // notify server to start ota
         if (!file) return;
-)~" 
-        OTA_INSERT2 
-R"~( 
         setStatus("Starting upload: " + file.name + "...");
         let response;
         try {

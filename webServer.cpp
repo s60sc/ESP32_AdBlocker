@@ -327,10 +327,13 @@ static esp_err_t webHandler(httpd_req_t* req) {
     if (ampersand != NULL) *ampersand = '\0';
 
 #if USE_EMBEDDED
-    if (appSpecificPageHandler(req, variable) == ESP_OK) return ESP_OK; // built-in pages
+    if (!strcmp(variable, "OTA.htm")) {
+      httpd_resp_send_404(req); // use OTA in webPages.h
+      return ESP_OK;
+    } else if (appSpecificPageHandler(req, variable) == ESP_OK) return ESP_OK; // return webPages.h
 #endif
 
-    // Special case for built-in OTA page, if index html is defective
+    // Special case for hardcoded OTA page, if index html is defective
     if (!strcmp(variable, "OTA.htm")) {
         httpd_resp_set_type(req, "text/html");
         return httpd_resp_sendstr(req, otaPage_html);

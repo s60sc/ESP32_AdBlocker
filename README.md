@@ -13,6 +13,7 @@ Version 4.1 includes
 
 Version 5.0 is a major update by user [@PoloB12](https://github.com/PoloB12) that includes:  
 * DNS forwarding and cache rewrite, subdomain blocking and more list formats, security hardening, web pages built into the firmware, network resilience: see [Changes in detail](#changes-in-detail)
+Version 5.1 includes MiFi connection improvement by user[@chihafuyu](https://github.com/chihafuyu)
 
 ## Changes in detail
 
@@ -170,7 +171,7 @@ On first installation the application starts a WiFi hotspot: connect to SSID **E
 
 Later updates are made with the **OTA Upload** tab: upload the firmware `.bin`, which includes the web pages; the page reloads itself after the restart. Other files, such as a `CA.pem` certificate, can also be uploaded there; web page files are refused because the built-in pages are always used, unless 'USE_EMBEDDED' changed.
 
-To change the built-in web pages if used, edit `data/AdBlocker.htm` or `data/common.js`, run `python extras/embed_web.py` (which regenerates `webPages.h`), and compile.
+To change the built-in web pages if used, edit `data/AdBlocker.htm` or `data/common.js`, run `python extras/embed_web.py` or `powershell -ExecutionPolicy Bypass -File extras\embed_web.ps1` (which regenerates `webPages.h`), and compile.
 
 ## Configuration
 

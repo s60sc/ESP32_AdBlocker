@@ -10,7 +10,7 @@
 #error "App not compatible with ESP32 C3 or S2 model"
 #endif
 
-#define USE_EMBEDDED true // set false for user convienience for less security
+#define USE_EMBEDDED true // set false for user convenience but less security
 
 #define ALLOW_SPACES false // set true to allow whitespace in configs.txt key values
 
@@ -46,8 +46,8 @@
 #define MIN_PSRAM 4
 
 #define APP_NAME "ESP32_AdBlocker" // max 15 chars
-#define APP_VER "5.0"
-#define CFG_VER 12 // to determine if newer data files need to be loaded
+#define APP_VER "5.1"
+#define CFG_VER 13 // to determine if newer data files need to be loaded
 
 #define HTTP_CLIENTS 4 // http, ws, sse, spare
 #define MAX_STREAMS 0
@@ -62,7 +62,8 @@
 #else
 #define GITHUB_PATH "/s60sc/ESP32_AdBlocker/main"
 #endif
-#define CUSTOM_FILE_PATH DATA_DIR "/custom" TEXT_EXT
+#define CUSTOM_FILE_NAME "/custom" TEXT_EXT
+#define CUSTOM_FILE_PATH DATA_DIR CUSTOM_FILE_NAME
 
 #define STORAGE LittleFS // One of LittleFS or SD_MMC
 #define RAMSIZE (1024 * 8) 
