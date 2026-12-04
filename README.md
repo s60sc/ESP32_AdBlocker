@@ -12,7 +12,8 @@ Version 4.1 includes
 * further web page improvements: by user [@mrcodetastic](https://github.com/mrcodetastic)
 
 Version 5.0 is a major update by user [@PoloB12](https://github.com/PoloB12) that includes:  
-* DNS forwarding and cache rewrite, subdomain blocking and more list formats, security hardening, web pages built into the firmware, network resilience: see [Changes in detail](#changes-in-detail)
+* DNS forwarding and cache rewrite, subdomain blocking and more list formats, security hardening, web pages built into the firmware, network resilience: see [Changes in detail](#changes-in-detail)  
+
 Version 5.1 includes MiFi connection improvement by user[@chihafuyu](https://github.com/chihafuyu)
 
 ## Changes in detail
